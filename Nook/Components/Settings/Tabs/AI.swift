@@ -128,8 +128,11 @@ struct SettingsAITab: View {
                 if showAddCustomProvider {
                     VStack(alignment: .leading, spacing: NookDesign.Spacing.md) {
                         TextField("Provider Name", text: $customProviderName)
+                            .textFieldStyle(.roundedBorder)
                         TextField("Base URL (e.g., http://localhost:1234/v1)", text: $customProviderURL)
+                            .textFieldStyle(.roundedBorder)
                         SecureField("API Key (optional)", text: $customProviderKey)
+                            .textFieldStyle(.roundedBorder)
                         HStack {
                             Button("Cancel") {
                                 showAddCustomProvider = false
