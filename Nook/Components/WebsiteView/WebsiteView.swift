@@ -277,7 +277,12 @@ struct WebsiteView: View {
             }
 
             if !shouldShowSplit, let session = browserManager.tabs.controllableSession(in: windowState) {
+                LoadErrorView(session: session)
+                    .clipShape(webViewClipShape)
                 BlockedPageView(session: session)
+                LookupProgressView(session: session)
+                    .clipShape(webViewClipShape)
+                    .environment(browserManager.lookupManager)
                 FocusCoverView(session: session, shape: webViewClipShape)
             }
 

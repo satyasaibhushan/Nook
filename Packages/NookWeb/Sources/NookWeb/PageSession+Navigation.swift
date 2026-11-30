@@ -22,6 +22,9 @@ extension PageSession: WKNavigationDelegate {
         loadingNavigationID = UUID()
         loadingState = .didStartProvisionalNavigation
         blockedURL = nil
+        // A refresh or redirect the page under the error page starts leaves it up until that commits.
+        if nookBeganNavigation { loadError = nil }
+        nookBeganNavigation = false
         controller?.tabEvents?.tabPropertiesChanged(self, properties: [.loading])
 
         if let newURL = webView.url {
@@ -51,6 +54,8 @@ extension PageSession: WKNavigationDelegate {
     ) {
         FeedFiltering.flush(in: webView)
         loadingState = .didCommit
+        loadError = nil
+        nookBeganNavigation = false
         navigationRewrites = 0
         linkPreview = nil
         pdfLoadStateChanged(webView)
@@ -86,7 +91,7 @@ extension PageSession: WKNavigationDelegate {
             // where decidePolicyFor only granted access to the initial URL, not the
             // redirect target. Without this, content scripts can't inject on the
             // redirected page and chrome.tabs.query() won't return the URL.
-            controller?.tabEvents?.grantAccess(to: newURL, private: isPrivate)
+            controller?.tabEvents?.grantAccess(to: newURL, for: self)
             controller?.tabEvents?.tabPropertiesChanged(self, properties: [.URL])
         }
     }
@@ -106,12 +111,12 @@ extension PageSession: WKNavigationDelegate {
             // decidePolicyFor only grants access to the initial navigation URL;
             // server-side redirects land here with a different URL that needs
             // its own grant for content scripts and chrome.tabs.query().
-            controller?.tabEvents?.grantAccess(to: newURL, private: isPrivate)
+            controller?.tabEvents?.grantAccess(to: newURL, for: self)
             controller?.tabEvents?.tabPropertiesChanged(self, properties: [.URL])
 
             // Wake MV3 background workers so they can process the new page
             // (autofill detection, badge count updates, etc.)
-            controller?.tabEvents?.wakeBackgroundWorkers()
+            controller?.tabEvents?.wakeBackgroundWorkers(for: self)
 
             // Extension diagnostics: check content scripts, background worker, and messaging
             #if DEBUG
@@ -282,8 +287,21 @@ extension PageSession: WKNavigationDelegate {
             controller?.tabEvents?.tabPropertiesChanged(self, properties: [.URL])
             controller?.pageCommitted(itemID: itemID, url: committed)
         }
+        // A newer load (WebKit's HTTP fallback, a typed address) still running owns the page.
+        // A failure with no error page (a cancel) leaves one that is already up.
+        if !webView.isLoading {
+            if let failure = PageLoadError(error: error, attempted: attempted) { loadError = failure }
+            nookBeganNavigation = false
+        }
 
         updateNavigationStateEnhanced(source: "didFailProvisional")
+    }
+
+    /// A rewrite stands in for the navigation it cancelled, so it begins from the same side.
+    private func loadRewrite(_ url: URL, in webView: WKWebView) {
+        let nookBegan = nookBeganNavigation
+        webView.load(URLRequest(url: url))
+        nookBeganNavigation = nookBegan
     }
 
     /// WebKitErrorFrameLoadBlockedByContentBlocker, which WebKit keeps private.
@@ -340,6 +358,36 @@ extension PageSession: WKNavigationDelegate {
             } else {
                 decisionHandler(.cancel)
             }
+            return
+        }
+        // A quiet page asks its gate first, in every frame, so nothing it reads can send it to
+        // this network. A passed address comes back through here once and goes on.
+        if isQuiet, let url = navigationAction.request.url, let scheme = url.scheme?.lowercased(),
+           scheme == "http" || scheme == "https", gatePassedURL != url
+        {
+            guard let gate = navigationGate else { return decisionHandler(.cancel) }
+            let isMainFrame = navigationAction.targetFrame?.isMainFrame == true
+            Task { @MainActor [weak self] in
+                guard let self, await gate(url) else {
+                    // WebKit reports no failure for a cancelled policy decision; say so, so a reader waiting on the load stops.
+                    if isMainFrame { self?.loadingState = .didFailProvisionalNavigation(URLError(.cancelled)) }
+                    return decisionHandler(.cancel)
+                }
+                self.gatePassedURL = url
+                self.webView(webView, decidePolicyFor: navigationAction, decisionHandler: decisionHandler)
+                self.gatePassedURL = nil
+            }
+            return
+        }
+        // The button on one of Look It Up's pages. Its address names a card and goes nowhere;
+        // only a person's click on that lookup's own page acts on it.
+        if let url = navigationAction.request.url, url.isFileURL, url.fragment != nil, let support = controller?.lookupSupport,
+           let card = LookupStore.action(of: url, fromPage: self.url, in: support) {
+            decisionHandler(.cancel)
+            let clicked = navigationAction.targetFrame?.isMainFrame == true && navigationAction.navigationType == .linkActivated
+                && navigationAction.nookIsUserInitiated
+            Self.log.info("Lookup card \(card): type \(navigationAction.navigationType.rawValue), gesture \(navigationAction.nookIsUserInitiated), acted \(clicked)")
+            if clicked { controller?.sessionDelegate?.lookupAction(card: card, from: self) }
             return
         }
         // The main frame, or no frame yet: a provider may finish in a window it opens.
@@ -408,20 +456,20 @@ extension PageSession: WKNavigationDelegate {
                 }
                 navigationRewrites += 1
                 decisionHandler(.cancel)
-                webView.load(URLRequest(url: replacement))
+                loadRewrite(replacement, in: webView)
                 return
             }
 
             if mayRewrite, let settings = controller?.settings, let hot = RedditTweaks.hotURL(for: url, settings: settings) {
                 navigationRewrites += 1
                 decisionHandler(.cancel)
-                webView.load(URLRequest(url: hot))
+                loadRewrite(hot, in: webView)
                 return
             }
 
             // Grant extension access to this URL BEFORE navigation starts
             // so content scripts can inject at document_start
-            controller?.tabEvents?.grantAccess(to: url, private: isPrivate)
+            controller?.tabEvents?.grantAccess(to: url, for: self)
 
             FeedFiltering.apply(for: url, in: webView, allowed: !isPrivate && !isAgentPage)
 
@@ -533,6 +581,7 @@ extension PageSession: WKNavigationDelegate {
     /// A clicked download goes, and so does a page's first. Further ones nobody clicked ask once per
     /// page, so an ad frame or script cannot fill the Downloads folder.
     func allowDownload(clicked: Bool, in webView: WKWebView, _ decide: @escaping (Bool) -> Void) {
+        if isQuiet { return decide(false) }
         downloadsThisPage += 1
         if clicked || downloadsThisPage == 1 || moreDownloadsAllowed == true { return decide(true) }
         guard moreDownloadsAllowed == nil, !isAgentPage, let alerts = controller?.alerts else { return decide(false) }

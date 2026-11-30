@@ -54,6 +54,21 @@ final class SplitPaneView: NSView {
         content.autoresizingMask = [.width, .height]
         addSubview(content)
 
+        // The error page and the blocked-page card: over the page, under the controls.
+        let cover = SplitCoverHostingView(rootView: SplitPaneCover(itemID: itemID)
+            .environment(browserManager.tabs)
+            .environment(browserManager.lookupManager)
+            .environmentObject(browserManager.gradientColorManager))
+        cover.covers = { [weak browserManager] in
+            guard let page = browserManager?.tabs.session(for: itemID) else { return false }
+            return page.loadError != nil || page.blockedURL != nil || browserManager?.lookupManager.stage(forPage: page.url) != nil
+        }
+        cover.sizingOptions = []
+        cover.safeAreaRegions = []
+        cover.frame = bounds
+        cover.autoresizingMask = [.width, .height]
+        addSubview(cover)
+
         // Each control is its own hosting view sized to its content, so the rest of the pane
         // passes clicks to the page.
         func host(_ view: some View, textCursor: Bool = false) -> NSView {
@@ -67,10 +82,10 @@ final class SplitPaneView: NSView {
             addSubview(host)
             return host
         }
-        let cover = FocusCoverHostingView(itemID: itemID, tabs: browserManager.tabs, gradientColorManager: browserManager.gradientColorManager)
-        cover.frame = bounds
-        cover.autoresizingMask = [.width, .height]
-        addSubview(cover)
+        let focusCover = FocusCoverHostingView(itemID: itemID, tabs: browserManager.tabs, gradientColorManager: browserManager.gradientColorManager)
+        focusCover.frame = bounds
+        focusCover.autoresizingMask = [.width, .height]
+        addSubview(focusCover)
         let title = host(URLBarView(isSidebarHovered: false, splitItemID: itemID)
             .environmentObject(browserManager)
             .environmentObject(hoverManager), textCursor: true)
@@ -117,6 +132,33 @@ final class SplitPaneView: NSView {
             bottomTrailingRadius: side == .right ? outer : radius,
             topTrailingRadius: side == .right ? 0 : radius
         )
+    }
+}
+
+/// What a tab shows over a page that failed to load, that the ad blocker stopped, or that Look It
+/// Up is still writing.
+private struct SplitPaneCover: View {
+    let itemID: UUID
+
+    @Environment(TabsController.self) private var tabs
+
+    var body: some View {
+        if let session = tabs.session(for: itemID) {
+            ZStack {
+                LoadErrorView(session: session)
+                BlockedPageView(session: session)
+                LookupProgressView(session: session)
+            }
+        }
+    }
+}
+
+/// Fills the pane, and passes clicks to the page while it has nothing to show.
+private final class SplitCoverHostingView<Content: View>: NSHostingView<Content> {
+    var covers: () -> Bool = { false }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        covers() ? super.hitTest(point) : nil
     }
 }
 

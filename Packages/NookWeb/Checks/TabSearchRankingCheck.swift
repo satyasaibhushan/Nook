@@ -1,5 +1,5 @@
 // Licensed under GPL-3.0. See LICENSE.
-// Compile with SearchUtils.swift, SearchResultPolicy.swift and TabSearchRanking.swift.
+// swiftc -O Packages/NookWeb/Sources/NookWeb/SearchUtils.swift Packages/NookWeb/Sources/NookWeb/SearchResultPolicy.swift Packages/NookWeb/Sources/NookWeb/TabSearchRanking.swift Packages/NookWeb/Checks/TabSearchRankingCheck.swift -o /tmp/TabSearchRanking-check && /tmp/TabSearchRanking-check
 // Run with -O for the timing sample.
 
 import Foundation

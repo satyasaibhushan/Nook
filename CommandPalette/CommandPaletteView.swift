@@ -14,6 +14,39 @@ import NookSettings
 import NookWeb
 import NookUI
 
+/// What a key does with the typed text, at the trailing edge of the field or a row: a label and a keycap.
+private struct PaletteKeyHint: View {
+    let label: String
+    let key: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(label)
+                .font(NookDesign.Font.body)
+                .foregroundStyle(Color.secondary)
+
+            Text(key)
+                .font(NookDesign.Font.caption)
+                .foregroundStyle(Color.secondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(
+                    NookDesign.Radius.shape(NookDesign.Radius.xs)
+                        .fill(NookDesign.Surface.fill)
+                )
+                .overlay(
+                    NookDesign.Radius.shape(NookDesign.Radius.xs)
+                        .stroke(NookDesign.Surface.hairline, lineWidth: 0.5)
+                )
+        }
+        .allowsHitTesting(false)
+        .transition(
+            .blur(intensity: 4, scale: 0.92)
+            .animation(NookDesign.Motion.standard)
+        )
+    }
+}
+
 struct CommandPaletteView: View {
     @EnvironmentObject var browserManager: BrowserManager
     @Environment(BrowserWindowState.self) private var windowState
@@ -30,6 +63,11 @@ struct CommandPaletteView: View {
     @State private var activeSiteSearch: SiteSearchEntry? = nil
     /// Set by a deletion, so backspacing out of a completion does not bring it straight back.
     @State private var completionSuppressed: Bool = false
+    /// Shift held a beat, which moves the highlight to the Look It Up row.
+    @State private var shiftHeld: Bool = false
+    @State private var shiftHold: Task<Void, Never>?
+    /// Read when the palette opens: the answer can reach the Keychain, and rows ask it on every render.
+    @State private var lookupAvailable = false
 
     private var siteSearchMatch: SiteSearchEntry? {
         guard activeSiteSearch == nil else { return nil }
@@ -57,7 +95,50 @@ struct CommandPaletteView: View {
             case .url, .search: return row.text.caseInsensitiveCompare(primary.text) != .orderedSame
             }
         }
-        return [primary] + rest.prefix(4)
+        // The Look It Up row stands under the typed row as the typed search again; `lookupRowIndex` marks it.
+        let others = rest.filter { $0.id != leadTab?.id }
+        let typed = lookupRowIndex == nil ? [primary] : [primary, SearchManager.SearchSuggestion(text: primary.text, type: .search, isLookup: true)]
+        return Array(((leadTab.map { [$0] } ?? []) + typed + others).prefix(5))
+    }
+
+    /// The open tab that heads the list, so Return switches to it: the first whose host or title
+    /// starts with what was typed. None from the URL bar, where Return edits the current tab.
+    private var leadTab: SearchManager.SearchSuggestion? {
+        guard activeSiteSearch == nil, !commandPalette.shouldNavigateCurrentTab else { return nil }
+        return searchManager.suggestions.first {
+            guard case .tab(let match) = $0.type else { return false }
+            return typedStartsTab(userTypedText, title: match.title, url: match.url)
+        }
+    }
+
+    /// Where the row for what was typed sits: under a leading tab, else first.
+    private var typedRowIndex: Int { leadTab == nil ? 0 : 1 }
+
+    /// What Shift-Return looks up: the highlighted search row, else the typed text when Return
+    /// would search it. Nil for an address, a site search, or with Look It Up unavailable.
+    private var lookupText: String? {
+        guard activeSiteSearch == nil, siteSearchMatch == nil, lookupAvailable else { return nil }
+        let row = selectedSuggestionIndex >= 0 && selectedSuggestionIndex < visibleSuggestions.count
+            ? visibleSuggestions[selectedSuggestionIndex] : primarySuggestion
+        guard let row, case .search = row.type else { return nil }
+        let request = row.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return request.isEmpty ? nil : request
+    }
+
+    /// The Look It Up row's place, right under the typed row, when Return there would search.
+    /// Judged on the typed text, not the field's, so the rows hold still while the arrows move.
+    private var lookupRowIndex: Int? {
+        guard activeSiteSearch == nil,
+              SiteSearchEntry.match(for: userTypedText, in: nookSettings.siteSearchEntries) == nil,
+              lookupAvailable,
+              let primary = primarySuggestion, case .search = primary.type else { return nil }
+        return typedRowIndex + 1
+    }
+
+    /// The row drawn selected. With Shift down on the top row or the typed row, that is the Look It Up row.
+    private var highlightedIndex: Int {
+        if shiftHeld, selectedSuggestionIndex <= typedRowIndex, let lookupRowIndex { return lookupRowIndex }
+        return max(selectedSuggestionIndex, 0)
     }
 
     /// What Return does with what was typed: the completed host, the address, or a search. The
@@ -68,6 +149,8 @@ struct CommandPaletteView: View {
         if let host = completionHost { return SearchManager.SearchSuggestion(text: host, type: .url) }
         return SearchManager.SearchSuggestion(text: typed, type: activeSiteSearch == nil && isLikelyURL(typed) ? .url : .search)
     }
+
+    private static let shiftHoldDelay: Duration = .milliseconds(180)
 
     let commandPaletteWidth: CGFloat = 765
     let commandPaletteHorizontalPadding: CGFloat = 10
@@ -165,32 +248,12 @@ struct CommandPaletteView: View {
                                         }
                                         if newValue != userTypedText { updateQuery(newValue) }
                                     }
+                                    .onModifierKeysChanged(mask: .shift) { _, new in
+                                        holdShift(new.contains(.shift))
+                                    }
 
                                     if activeSiteSearch == nil, let match = siteSearchMatch {
-                                        HStack(spacing: 6) {
-                                            Text("Search \(match.name)")
-                                                .font(NookDesign.Font.body)
-                                                .foregroundStyle(Color.secondary)
-
-                                            Text("Tab")
-                                                .font(NookDesign.Font.caption)
-                                                .foregroundStyle(Color.secondary)
-                                                .padding(.horizontal, 6)
-                                                .padding(.vertical, 2)
-                                                .background(
-                                                    NookDesign.Radius.shape(NookDesign.Radius.xs)
-                                                        .fill(NookDesign.Surface.fill)
-                                                )
-                                                .overlay(
-                                                    NookDesign.Radius.shape(NookDesign.Radius.xs)
-                                                        .stroke(NookDesign.Surface.hairline, lineWidth: 0.5)
-                                                )
-                                        }
-                                        .allowsHitTesting(false)
-                                        .transition(
-                                            .blur(intensity: 4, scale: 0.92)
-                                            .animation(NookDesign.Motion.standard)
-                                        )
+                                        PaletteKeyHint(label: "Search \(match.name)", key: "Tab")
                                     }
                                 }
                             }
@@ -208,7 +271,7 @@ struct CommandPaletteView: View {
                             if !visibleSuggestions.isEmpty {
                                 CommandPaletteSuggestionsListView(
                                     suggestions: visibleSuggestions,
-                                    selectedID: selectedSuggestionID ?? visibleSuggestions.first?.id,
+                                    selectedID: visibleSuggestions.indices.contains(highlightedIndex) ? visibleSuggestions[highlightedIndex].id : nil,
                                     hoveredID: $hoveredSuggestionID,
                                     onSelect: { suggestion in
                                         selectSuggestion(suggestion)
@@ -237,6 +300,8 @@ struct CommandPaletteView: View {
         .opacity(isVisible ? 1.0 : 0.0)
         .onChange(of: commandPalette.focusRequest, initial: true) { _, _ in
             guard commandPalette.isVisible else { return }
+            lookupAvailable = browserManager.lookupManager.isAvailable(in: windowState)
+            shiftHeld = NSEvent.modifierFlags.contains(.shift)
             searchManager.setTabs(browserManager.tabs, window: windowState)
             searchManager.setHistoryManager(browserManager.historyManager)
             text = commandPalette.prefilledText
@@ -279,6 +344,7 @@ struct CommandPaletteView: View {
     }
 
     private func updateQuery(_ value: String) {
+        holdShift(NSEvent.modifierFlags.contains(.shift))
         completionSuppressed = value.count < userTypedText.count
         userTypedText = value
         selectedSuggestionID = nil
@@ -296,12 +362,14 @@ struct CommandPaletteView: View {
                 return true
             } else if selectedSuggestionIndex < 0, visibleSuggestions.count > 1 {
                 navigateSuggestions(direction: 1)
+                if selectedSuggestionIndex == lookupRowIndex { navigateSuggestions(direction: 1) }
             } else if selectedSuggestionIndex >= 0, selectedSuggestionIndex < visibleSuggestions.count {
-                selectSuggestion(visibleSuggestions[selectedSuggestionIndex])
+                selectRow(selectedSuggestionIndex)
             } else {
                 return false
             }
-        case #selector(NSResponder.insertNewline(_:)): handleReturn()
+        case #selector(NSResponder.insertNewline(_:)):
+            if modifiers.contains(.shift), let request = lookupText { startLookup(request) } else { handleReturn() }
         case #selector(NSResponder.moveRight(_:)):
             return caretIsAtEnd && acceptInlineCompletion()
         case #selector(NSResponder.moveUp(_:)): navigateSuggestions(direction: -1)
@@ -332,7 +400,7 @@ struct CommandPaletteView: View {
                 ForEach(suggestions) { suggestion in
                     let isHovered = hoveredID == suggestion.id
                     // Rows keep the text roles on a neutral fill, so the chosen row reads on any accent.
-                    row(for: suggestion, isSelected: false)
+                    row(for: suggestion, isSelected: false, isLookup: suggestion.isLookup)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 11)
                         .background(
@@ -365,9 +433,19 @@ struct CommandPaletteView: View {
         @ViewBuilder
         private func row(
             for suggestion: SearchManager.SearchSuggestion,
-            isSelected: Bool
+            isSelected: Bool,
+            isLookup: Bool
         ) -> some View {
             switch suggestion.type {
+            case .search where isLookup:
+                HStack(spacing: NookDesign.Spacing.md) {
+                    GenericSuggestionItem(
+                        icon: Image(systemName: "sparkle.magnifyingglass"),
+                        text: suggestion.text,
+                        isSelected: isSelected
+                    )
+                    PaletteKeyHint(label: "Look It Up", key: "⇧⏎")
+                }
             case .tab(let tab):
                 TabSuggestionItem(tab: tab, isSelected: isSelected)
             case .history(let entry):
@@ -417,15 +495,45 @@ struct CommandPaletteView: View {
         if selectedSuggestionIndex >= 0
             && selectedSuggestionIndex < visibleSuggestions.count
         {
-            let suggestion = visibleSuggestions[selectedSuggestionIndex]
-            selectSuggestion(suggestion)
-        } else if let primary = primarySuggestion {
-            selectSuggestion(primary)
+            selectRow(selectedSuggestionIndex)
+        } else if !visibleSuggestions.isEmpty {
+            // The top row: a leading tab, what was typed, or with nothing typed the most recent tab.
+            selectRow(0)
         }
+    }
+
+    /// Return, Tab or a click on a row: the Look It Up row starts a lookup, any other opens.
+    private func selectRow(_ index: Int) {
+        guard visibleSuggestions.indices.contains(index) else { return }
+        let suggestion = visibleSuggestions[index]
+        if index == lookupRowIndex {
+            startLookup(suggestion.text)
+        } else {
+            selectSuggestion(suggestion)
+        }
+    }
+
+    /// Draws the Look It Up row selected once Shift has stayed down a beat, so a capital does not flash it.
+    private func holdShift(_ down: Bool) {
+        shiftHold?.cancel()
+        shiftHeld = false
+        guard down else { return }
+        shiftHold = Task { @MainActor in
+            try? await Task.sleep(for: Self.shiftHoldDelay)
+            if !Task.isCancelled { shiftHeld = true }
+        }
+    }
+
+    private func startLookup(_ request: String) {
+        browserManager.lookupManager.start(request, in: windowState)
+        text = ""
+        selectedSuggestionID = nil
+        commandPalette.close()
     }
 
     private func selectSuggestion(_ suggestion: SearchManager.SearchSuggestion)
     {
+        if suggestion.isLookup { startLookup(suggestion.text); return }
         switch suggestion.type {
         case .tab(let match):
             guard browserManager.tabs.item(match.itemID) != nil else { return }
@@ -484,13 +592,14 @@ struct CommandPaletteView: View {
         }
         selectedSuggestionID = index < 0 ? nil : visibleSuggestions[index].id
 
-        // Update text field to show selected suggestion's info
+        // The field shows the selected row, and keeps the typed text on the Return and Look It Up rows.
+        let shown = selectedSuggestionIndex >= 0 && selectedSuggestionIndex < visibleSuggestions.count
+            && selectedSuggestionIndex != lookupRowIndex
+            ? displayTextForSuggestion(visibleSuggestions[selectedSuggestionIndex]) : userTypedText
+        // onChange clears the flag, and it runs only when the text changes.
+        guard shown != text else { return }
         isNavigatingSuggestion = true
-        if selectedSuggestionIndex >= 0 && selectedSuggestionIndex < visibleSuggestions.count {
-            text = displayTextForSuggestion(visibleSuggestions[selectedSuggestionIndex])
-        } else {
-            text = userTypedText
-        }
+        text = shown
     }
 
     private func stripScheme(_ urlString: String) -> String {
@@ -522,7 +631,8 @@ struct CommandPaletteView: View {
 
     /// Host that what was typed completes to, while it still prefixes it.
     private var completionHost: String? {
-        guard activeSiteSearch == nil,
+        // No completion under a leading tab: Return switches to the tab.
+        guard activeSiteSearch == nil, leadTab == nil,
               !completionSuppressed,
               !userTypedText.isEmpty,
               let host = searchManager.autofillHost,

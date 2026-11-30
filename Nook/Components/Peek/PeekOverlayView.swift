@@ -64,6 +64,8 @@ struct PeekOverlayView: View {
                 DetachedPageHost(page: page, cornerRadius: cornerRadius)
                     .id(page.itemID)
 
+                LoadErrorView(session: page)
+                    .clipShape(NookDesign.Radius.shape(cornerRadius))
                 BlockedPageView(session: page)
                 FocusCoverView(session: page, shape: AnyShape(NookDesign.Radius.shape(cornerRadius)))
                 TranslationTaskHost(session: page)

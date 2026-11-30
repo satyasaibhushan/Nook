@@ -64,10 +64,13 @@ public final class TabsController {
     /// Connected DevMCP agents by MCP session id (see `TabsController+Agent.swift`).
     public internal(set) var agentCallers: [String: AgentCaller] = [:]
     @ObservationIgnored var agentLooseProfileStorage: Profile?
+    public var routedFrom: [UUID: UUID] = [:]
     /// DevMCP tool calls running now; the sidebar's agent row pulses while it is above zero.
     public var agentCallsInFlight = 0
     /// The agent's page changed or lost its window; the app keeps it rendering.
     @ObservationIgnored public var onAgentPage: ((PageSession) -> Void)?
+    /// The app's support folder, set at startup. Look It Up's pages live under it (`LookupStore`).
+    @ObservationIgnored public var lookupSupport: URL?
 
     /// One `Profile` (website data store) per space, made on first use and kept for the session.
     @ObservationIgnored private var spaceProfiles: [UUID: Profile] = [:]
@@ -103,6 +106,10 @@ public final class TabsController {
     @ObservationIgnored public weak var alerts: AlertPresenter?
     /// Called with each tab that a move brought into a pinned section from the tabs section.
     @ObservationIgnored public var onTabsPinned: (([UUID]) -> Void)?
+    /// A profile's last space was deleted or moved out; its data store is being cleared.
+    @ObservationIgnored public var onProfileDeleted: ((UUID) -> Void)?
+    /// A space moved into a new profile of its own: the new store id, then the one it left.
+    @ObservationIgnored public var onProfileSplit: ((UUID, UUID) -> Void)?
 
     /// Launch argument that redirects tab state, e.g. `-NookStateDir /tmp/bench`.
     /// Read from the argument domain only, never from persisted defaults, so a stray written
@@ -458,6 +465,8 @@ public final class TabsController {
         window.spaceID.map(displayOrder(inSpace:)) ?? []
     }
 
+    /// The extension adapters keep this per space until Observation reports a change
+    /// (`ExtensionTabOrder.swift` in the app), so it must read only observed state.
     public func displayOrder(inSpace spaceID: UUID) -> [UUID] {
         guard let owner = owner(ofSpace: spaceID) else { return [] }
         let favorites = tree(owner).favorites(of: spaceID).map(\.id)
@@ -548,6 +557,7 @@ public final class TabsController {
     /// Drops a cached data store no space uses any more.
     func forgetProfile(_ storeID: UUID) {
         spaceProfiles[storeID] = nil
+        onProfileDeleted?(storeID)
     }
 
     /// The data store a session's page uses: the private window's ephemeral one, else the store

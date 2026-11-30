@@ -1,5 +1,5 @@
 // Licensed under GPL-3.0. See LICENSE.
-// Compile with SearchUtils.swift and SearchResultPolicy.swift.
+// swiftc -O Packages/NookWeb/Sources/NookWeb/SearchUtils.swift Packages/NookWeb/Sources/NookWeb/SearchResultPolicy.swift Packages/NookWeb/Checks/SearchResultPolicyCheck.swift -o /tmp/SearchResultPolicy-check && /tmp/SearchResultPolicy-check
 
 import Foundation
 

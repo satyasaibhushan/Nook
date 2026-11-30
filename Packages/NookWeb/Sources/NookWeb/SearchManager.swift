@@ -69,9 +69,13 @@ public class SearchManager {
             case history(URL)
             case url(String)
             case search(String)
+            case lookup(String)
         }
 
+        public let isLookup: Bool
+
         public var id: ID {
+            if isLookup { return .lookup(text) }
             switch type {
             case .tab(let match): return .tab(match.itemID)
             case .history(let entry): return .history(entry.url)
@@ -82,7 +86,8 @@ public class SearchManager {
         public let text: String
         public let type: SuggestionType
 
-        public init(text: String, type: SuggestionType) {
+        public init(text: String, type: SuggestionType, isLookup: Bool = false) {
+            self.isLookup = isLookup
             self.text = text
             self.type = type
         }
@@ -95,6 +100,7 @@ public class SearchManager {
         }
         
         public static func == (lhs: SearchSuggestion, rhs: SearchSuggestion) -> Bool {
+            guard lhs.isLookup == rhs.isLookup else { return false }
             switch (lhs.type, rhs.type) {
             case (.search, .search), (.url, .url):
                 return lhs.text == rhs.text
@@ -136,7 +142,10 @@ public class SearchManager {
         updateSpaceContext()
         let space = currentSpaceId
         guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            clearSuggestions()
+            typedCompletion = nil
+            currentQuery = query
+            refreshTabs(for: query)
+            compose(loading: false)
             return
         }
 
@@ -268,9 +277,28 @@ public class SearchManager {
             let title = item.customTitle.flatMap { $0.isEmpty ? nil : $0 } ?? session?.title ?? item.displayTitle
             return TabSearchCandidate(id: item.id, title: title, url: url, isCurrentSpace: here.contains(item.id))
         }
-        let ranked = TabSearchRanking.matches(in: candidates, words: words, limit: keepingShownRows ? candidates.count : 2)
+        let limit = words.isEmpty ? 5 : 2
+        let ranked: [TabSearchCandidate]
+        if words.isEmpty {
+            let recent = Dictionary(tabs.recentItems(in: window).enumerated().map { ($1, $0) }, uniquingKeysWith: min)
+            let stamps = tabs.device.lastActive ?? [:]
+            ranked = candidates.enumerated().sorted { lhs, rhs in
+                let l = lhs.element.id, r = rhs.element.id
+                switch (recent[l], recent[r]) {
+                case let (li?, ri?): return li < ri
+                case (.some, nil): return true
+                case (nil, .some): return false
+                case (nil, nil): break
+                }
+                let ld = stamps[l] ?? .distantPast, rd = stamps[r] ?? .distantPast
+                if ld != rd { return ld > rd }
+                return lhs.offset < rhs.offset
+            }.map(\.element)
+        } else {
+            ranked = TabSearchRanking.matches(in: candidates, words: words, limit: keepingShownRows ? candidates.count : limit)
+        }
         shownTabCandidates = SearchResultPolicy.retainingShownRows(
-            keepingShownRows ? shownTabCandidates : [], candidates: ranked, limit: 2
+            keepingShownRows ? shownTabCandidates : [], candidates: ranked, limit: limit
         )
         return shownTabCandidates.map { item in
             let match = TabMatch(itemID: item.id, title: item.title, url: item.url, resolveFavicon: { [weak tabs] in

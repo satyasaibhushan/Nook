@@ -34,6 +34,7 @@ extension TabsController {
             try $0.createTab(id: id, url: url, title: title ?? url.host ?? url.absoluteString, in: position.0, after: position.1)
         }
         guard created != nil else { return nil }
+        inheritGuard(id, from: opener)
         if opener != nil { revealTrail(position.0) }
         if placement != .background { select(id, in: window) }
         else if let opener { noteBackgroundOpen(id, opener: opener, in: window) }
@@ -126,6 +127,7 @@ extension TabsController {
             isPrivate: opener.isPrivate, controller: self)
         session.detachedProfile = profile
         session.detachedWindow = window(for: opener)
+        session.popupOpenerID = opener.itemID
         // A sign-in flow run for an extension may end in this window. It then closes too.
         if let ends = opener.navigationInterceptor {
             session.navigationInterceptor = { [weak session] url in
@@ -153,10 +155,12 @@ extension TabsController {
               }) != nil
         else {
             let id = open(url: session.url, in: window, placement: .newTab, from: opener)
+            if let id { inheritGuard(id, from: session.popupOpenerID) }
             endDetached(session)
             return id
         }
         revealTrail(position.0)
+        inheritGuard(session.itemID, from: opener ?? session.popupOpenerID)
         session.detachedProfile = nil
         session.detachedWindow = nil
         session.onClose = nil
@@ -197,6 +201,7 @@ extension TabsController {
         guard perform(owner, "popup", {
             try $0.createTab(id: id, url: pageURL, title: "New Tab", in: position.0, after: position.1)
         }) != nil, let session = ensureSession(for: id) else { return nil }
+        inheritGuard(id, from: opener.itemID)
         revealTrail(position.0)
         session.isPopupHost = true
         session.installPopupWebView(webView)
@@ -420,13 +425,15 @@ extension TabsController {
         let ids = promotingChildren ? [itemID] : tree(owner).subtree(of: itemID)
         if let item = tree(owner).item(itemID) { dismissFromLiveFolder(item) }
         moveSelectionOff(Set(ids))
+        let marked = guardedAmong(ids)
         var closedEntry: ClosedEntry?
         let change = perform(owner, "remove") { tree in
             let result = try tree.close(itemID, promotingChildren: promotingChildren)
             closedEntry = result.closed
             return result.change
         }
-        guard change != nil, let closedEntry else { return }
+        guard change != nil, var closedEntry else { return }
+        closedEntry.carry(marked)
         for id in ids { endSession(id) }
         switch owner {
         case .main:
@@ -454,6 +461,7 @@ extension TabsController {
     /// The tab whose page opened `itemID`, which Back returns to once the page has no history.
     public func opener(of itemID: UUID) -> UUID? {
         owner(ofItem: itemID).flatMap { tree($0).trailParent(of: itemID) }
+            ?? routedFrom[itemID].flatMap { tree.item($0) != nil ? $0 : nil }
     }
 
     /// Back with no page left: shows the tab that opened `itemID` and closes it, as Safari and
@@ -518,6 +526,7 @@ extension TabsController {
             return true
         }
         guard perform(owner, "reopen", { try $0.reopen(entry, fallback: .tabs(spaceID: fallbackSpace)) }) != nil else { return false }
+        restoreGuard(entry.guarded)
         consumeEntry()
         let restored = entry.items.map(\.id)
         // Older entries for the same items (a page close, then a delete) must not restore them twice.
@@ -659,6 +668,7 @@ extension TabsController {
             if let customTitle = item.customTitle { change.merge(try $0.rename(id, customTitle: customTitle)) }
             return change
         }) != nil else { return nil }
+        inheritGuard(id, from: itemID)
         select(id, in: window)
         return id
     }
@@ -770,6 +780,7 @@ extension TabsController {
         guard case .main? = owner(ofSpace: spaceID), let old = profile(forSpace: spaceID),
               perform(.main, "setProfile", { try $0.setProfile(spaceID, to: storeID, name: name) }) != nil
         else { return }
+        if storeID == nil, let new = tree.dataStoreID(for: spaceID), new != old.id { onProfileSplit?(new, old.id) }
         unloadPagesOnWrongDataStore(items(inSpace: spaceID).map(\.id))
         for window in regularWindows where window.spaceID == spaceID { sessionDelegate?.windowSpaceChanged(window) }
         if !tree.orderedSpaces.contains(where: { tree.dataStoreID(for: $0.id) == old.id }) {
@@ -805,6 +816,7 @@ extension TabsController {
         // and its tabs stay out of the reopen history.
         let isAgent = source.space(spaceID)?.isAgent == true
         let deleted = isAgent ? nil : profile(forSpace: spaceID)
+        let marked = guardedAmong(ids)
         var closed: [ClosedEntry] = []
         guard perform(owner, "deleteSpace", { tree in
             let result = try tree.deleteSpace(spaceID)
@@ -813,7 +825,10 @@ extension TabsController {
         }) != nil else { return }
         for id in ids { endSession(id) }
         if case .main = owner, !isAgent {
-            for entry in closed { recordClosed(entry) }
+            for var entry in closed {
+                entry.carry(marked)
+                recordClosed(entry)
+            }
         }
         if case .main = owner, archive.entries.contains(where: { $0.spaceID == spaceID }) {
             archive.entries.removeAll { $0.spaceID == spaceID }
@@ -863,6 +878,8 @@ extension TabsController {
         for id in before where tree.item(id) == nil { endSession(id) }
         // Items the change brought back must not also reopen from the history.
         let restored = Set(change.items.keys.filter { !before.contains($0) && tree.item($0) != nil })
+        // A tab comes back with the guard it closed with; the entries that carry it go next.
+        for marks in device.closed.map(\.guarded) + archive.entries.map(\.guarded) { restoreGuard(marks?.intersection(restored)) }
         dropClosed(containing: restored)
         dropArchived(containing: restored)
         for window in regularWindows { window.refreshCompositor() }

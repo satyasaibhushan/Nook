@@ -131,7 +131,8 @@ extension BrowserManager: PageSessionDelegate {
 
 extension BrowserManager: TabEventObserver {
     func tabOpened(_ session: PageSession) {
-        ExtensionManager.shared.notifyTabOpened(session)
+        ExtensionSetRegistry.shared.closeStrayTabs()
+        ExtensionSetRegistry.shared.manager(for: session)?.notifyTabOpened(session)
     }
 
     func tabShown(new session: PageSession, previous: PageSession?) {
@@ -145,34 +146,42 @@ extension BrowserManager: TabEventObserver {
     }
 
     func tabActivated(new session: PageSession, previous: PageSession?) {
-        ExtensionManager.shared.notifyTabActivated(new: session, previous: previous)
+        let extensions = ExtensionSetRegistry.shared.manager(for: session)
+        extensions?.notifyTabActivated(new: session, previous: previous)
+        // The tab left behind belongs to another set: that set sees it deselected.
+        if let previous, let old = ExtensionSetRegistry.shared.manager(for: previous), old !== extensions {
+            old.notifyTabDeselected(previous)
+        }
     }
 
     func tabClosed(itemID: UUID) {
-        ExtensionManager.shared.notifyTabClosed(itemID: itemID)
+        lookupManager.tabClosed(itemID)
+        ExtensionSetRegistry.shared.loadedManagers.forEach { $0.notifyTabClosed(itemID: itemID) }
         compositorManager.forget(itemID)
         exitSidebarPiP(showing: itemID)
     }
 
     func tabMoved(itemID: UUID, from oldIndex: Int?, in oldWindow: BrowserWindowState?, pinnedChanged: Bool) {
-        ExtensionManager.shared.notifyTabMoved(
-            itemID: itemID, from: oldIndex, in: oldWindow, pinnedChanged: pinnedChanged)
+        ExtensionSetRegistry.shared.closeStrayTabs()
+        for manager in ExtensionSetRegistry.shared.loadedManagers {
+            manager.notifyTabMoved(itemID: itemID, from: oldIndex, in: oldWindow, pinnedChanged: pinnedChanged)
+        }
     }
 
     func tabPropertiesChanged(_ session: PageSession, properties: WKWebExtension.TabChangedProperties) {
-        ExtensionManager.shared.notifyTabPropertiesChanged(session, properties: properties)
+        ExtensionSetRegistry.shared.manager(for: session)?.notifyTabPropertiesChanged(session, properties: properties)
     }
 
     func sameDocumentNavigation(_ session: PageSession, from old: URL) {
-        ExtensionManager.shared.notifySameDocumentNavigation(session, from: old)
+        ExtensionSetRegistry.shared.manager(for: session)?.notifySameDocumentNavigation(session, from: old)
     }
 
-    func grantAccess(to url: URL, private: Bool) {
-        ExtensionManager.shared.grantExtensionAccessToURL(url, private: `private`)
+    func grantAccess(to url: URL, for session: PageSession) {
+        ExtensionSetRegistry.shared.manager(for: session)?.grantExtensionAccessToURL(url, private: session.isPrivate)
     }
 
-    func wakeBackgroundWorkers() {
-        ExtensionManager.shared.wakeBackgroundWorkers()
+    func wakeBackgroundWorkers(for session: PageSession) {
+        ExtensionSetRegistry.shared.manager(for: session)?.wakeBackgroundWorkers()
     }
 
     /// Leaving a playing video moves it into the sidebar panel; coming back puts it inline again.
@@ -189,8 +198,8 @@ extension BrowserManager: TabEventObserver {
         exitSidebarPiP(showing: session.itemID)
         PiPManager.shared.leaveAutomatic(session)
 
-        guard nookSettings?.autoPictureInPicture == true,
-            let previous, previous.hasPlayingVideo, previous.hasPlayingAudio,
+        guard let previous, nookSettings?.autoPictureInPicture(for: previous.url.host) == true,
+            previous.hasPlayingVideo, previous.hasPlayingAudio,
             !previous.isPrivate, !previous.hasPiPActive,
             // Another window or the other split pane may still be showing it.
             !tabs.isVisibleInAnyWindow(previous.itemID),
@@ -252,13 +261,17 @@ extension BrowserManager: TabEventObserver {
         }
     }
 
-    var nativeController: WKWebExtensionController? {
-        ExtensionManager.shared.nativeController
+    func nativeController(for session: PageSession) -> WKWebExtensionController? {
+        ExtensionSetRegistry.shared.manager(for: session)?.nativeController
+    }
+
+    func baseConfiguration(for session: PageSession) -> WKWebViewConfiguration? {
+        ExtensionSetRegistry.shared.manager(for: session)?.baseWebViewConfiguration
     }
 
     func diagnose(for webView: WKWebView, url: URL) {
         #if DEBUG
-        ExtensionManager.shared.diagnoseExtensionState(for: webView, url: url)
+        ExtensionSetRegistry.shared.loadedManagers.forEach { $0.diagnoseExtensionState(for: webView, url: url) }
         #endif
     }
 }

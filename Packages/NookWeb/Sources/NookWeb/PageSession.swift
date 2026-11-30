@@ -42,12 +42,23 @@ public final class PageSession: NSObject, Identifiable {
     /// it uses and the window it belongs to. Cleared when the page becomes a tab.
     @ObservationIgnored public internal(set) var detachedProfile: Profile?
     @ObservationIgnored public internal(set) weak var detachedWindow: BrowserWindowState?
+    /// The tab whose page opened this popup, so a guarded one passes its guard on when the popup becomes a tab.
+    @ObservationIgnored var popupOpenerID: UUID?
     /// Runs when the page calls `window.close()`, so Peek or the mini window can close.
     @ObservationIgnored public var onClose: (() -> Void)?
     /// Asked about each main-frame address before it loads. True ends the navigation there:
     /// an extension's sign-in flow stops at its redirect address, which is never loaded.
     @ObservationIgnored public var navigationInterceptor: ((URL) -> Bool)?
     public var isDetached: Bool { detachedProfile != nil }
+    /// A background reader page for Look It Up: quiet in every way an agent page is, and it
+    /// opens no popup and starts no download.
+    @ObservationIgnored public internal(set) var isQuiet = false
+    /// Asked before a quiet page loads an http(s) address in any frame; false stops the load.
+    @ObservationIgnored var navigationGate: (@Sendable (URL) async -> Bool)?
+    /// The address the gate just passed, so its second trip through the policy check goes on.
+    @ObservationIgnored var gatePassedURL: URL?
+    /// Rules a reader page's view gets before it loads anything: nothing on this network.
+    @ObservationIgnored var readerRules: WKContentRuleList?
 
     // MARK: - Page State
 
@@ -57,6 +68,21 @@ public final class PageSession: NSObject, Identifiable {
     public var favicon: SwiftUI.Image
     /// A page the ad blocker stopped from loading. The blocked-page card shows while it is set.
     public internal(set) var blockedURL: URL?
+    /// A main-frame load that failed before committing. The error page shows while it is set,
+    /// and the page under it neither plays nor starts playing until it goes.
+    public internal(set) var loadError: PageLoadError? {
+        didSet {
+            guard (loadError == nil) != (oldValue == nil) else { return }
+            primaryWebView?.setAllMediaPlaybackSuspended(loadError != nil, completionHandler: nil)
+        }
+    }
+    /// Set while the error page shows when Nook starts a navigation (address bar, Back, Reload, Try
+    /// Again); the next provisional start takes it. Only such a start dismisses the error page, not
+    /// a load the page under it begins.
+    @ObservationIgnored var nookBeganNavigation = false
+
+    /// Called after Nook starts a navigation in one of this page's views.
+    public func nookStartedNavigation() { nookBeganNavigation = loadError != nil }
     /// The site enhanced fingerprinting protection is off for until the tab leaves it.
     var enhancedFingerprintingProtectionOffHost: String?
 
@@ -359,7 +385,8 @@ public final class PageSession: NSObject, Identifiable {
             configuration = ownersConfiguration
             viewExtensionOrigin = Self.extensionOrigin(of: url)
         } else if let resolvedProfile {
-            configuration = BrowserConfiguration.shared.webViewConfiguration(for: resolvedProfile)
+            configuration = BrowserConfiguration.shared.webViewConfiguration(
+                for: resolvedProfile, base: controller?.tabEvents?.baseConfiguration(for: self))
         } else {
             // Edge case: no profile yet. Delay creating WKWebView until one resolves.
             if profileAwaitCancellable == nil {
@@ -392,7 +419,7 @@ public final class PageSession: NSObject, Identifiable {
         if isAgentPage {
             configuration.webExtensionController = nil
         } else if configuration.webExtensionController == nil,
-                  let extensionController = controller?.tabEvents?.nativeController {
+                  let extensionController = controller?.tabEvents?.nativeController(for: self) {
             configuration.webExtensionController = extensionController
         }
 
@@ -419,6 +446,12 @@ public final class PageSession: NSObject, Identifiable {
         setupThemeColorObserver(for: webView)
         setupNavigationStateObservers(for: webView)
         configure(webView)
+        if isQuiet {
+            // Nobody sees or hears a reader page: no sound, no playback, no request to this network.
+            webView.isMuted = true
+            webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+            if let readerRules { webView.configuration.userContentController.add(readerRules) }
+        }
 
         // Inform extensions before loading so content scripts and messaging can resolve this
         // page during early document phases.
@@ -457,7 +490,7 @@ public final class PageSession: NSObject, Identifiable {
     /// page only to a view built from it. Private, Agent, Peek and mini window pages get none.
     private func extensionConfiguration(for url: URL) -> WKWebViewConfiguration? {
         guard Self.extensionOrigin(of: url) != nil, !isPrivate, !isAgentPage, !isDetached else { return nil }
-        return controller?.tabEvents?.nativeController?.extensionContext(for: url)?.webViewConfiguration
+        return controller?.tabEvents?.nativeController(for: self)?.extensionContext(for: url)?.webViewConfiguration
     }
 
     /// Drops the view and loads `newURL` in a new one. Back and forward history does not carry over.
@@ -640,7 +673,7 @@ public final class PageSession: NSObject, Identifiable {
         loadingState = .didStartProvisionalNavigation
 
         // Grant extension access before loading so content scripts inject at document_start.
-        controller?.tabEvents?.grantAccess(to: newURL, private: isPrivate)
+        controller?.tabEvents?.grantAccess(to: newURL, for: self)
 
         // Reset audio tracking for the new page; the mute preference is preserved.
         hasAudioContent = false
@@ -671,6 +704,11 @@ public final class PageSession: NSObject, Identifiable {
     /// Back in `view`, one window's view of this page (the primary by default). With no page left
     /// to go back to, the tab closes and the tab that opened it shows.
     public func goBack(in view: WKWebView? = nil) {
+        // The failed page never entered WebKit's history: Back means the page under the error.
+        if loadError != nil, hasCommittedPage {
+            loadError = nil
+            return
+        }
         if let view = view ?? primaryWebView, view.canGoBack {
             view.goBack()
         } else if !canGoBack, let controller, let window = controller.window(for: self) {
@@ -687,6 +725,10 @@ public final class PageSession: NSObject, Identifiable {
     }
 
     public func refresh() {
+        if let loadError {
+            load(loadError.url)
+            return
+        }
         // An unloaded page has nothing to reload: recreate it, which loads the saved URL.
         guard primaryWebView != nil else {
             loadWebViewIfNeeded()
@@ -720,9 +762,21 @@ public final class PageSession: NSObject, Identifiable {
 
     /// Back to the page still showing under the card, or closes a page that has none.
     public func leaveBlockedPage() {
-        if hasCommittedPage {
-            blockedURL = nil
-        } else if isDetached {
+        if hasCommittedPage { blockedURL = nil } else { closeUncommittedPage() }
+    }
+
+    public func retryFailedLoad() {
+        guard let loadError else { return }
+        load(loadError.url)
+    }
+
+    /// Back to the page under the error page, or closes a page that has none.
+    public func leaveFailedLoad() {
+        if hasCommittedPage { loadError = nil } else { closeUncommittedPage() }
+    }
+
+    private func closeUncommittedPage() {
+        if isDetached {
             onClose?()
         } else {
             controller?.close(itemID, archive: false)
@@ -858,6 +912,8 @@ public final class PageSession: NSObject, Identifiable {
     /// of a host with no cached icon. Without a `page` (the load has only started) nothing is
     /// fetched: `didFinish` calls again with one.
     func fetchAndSetFavicon(for url: URL, in page: WKWebView? = nil) async {
+        // Reader pages must not fetch past their gate.
+        if isQuiet { return }
         let defaultFavicon = SwiftUI.Image(systemName: "globe")
         guard url.scheme == "http" || url.scheme == "https", url.host != nil else {
             favicon = defaultFavicon

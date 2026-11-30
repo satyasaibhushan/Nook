@@ -81,6 +81,23 @@ final class FocusableWKWebView: WKWebView, SessionWebView {
         }
     }
 
+    // Every navigation Nook starts goes through here, so the session can tell it from one the page starts.
+    @discardableResult override func load(_ request: URLRequest) -> WKNavigation? { began(super.load(request)) }
+    @discardableResult override func loadFileURL(_ url: URL, allowingReadAccessTo readAccessURL: URL) -> WKNavigation? {
+        began(super.loadFileURL(url, allowingReadAccessTo: readAccessURL))
+    }
+    @discardableResult override func goBack() -> WKNavigation? { began(super.goBack()) }
+    @discardableResult override func goForward() -> WKNavigation? { began(super.goForward()) }
+    @discardableResult override func reload() -> WKNavigation? { began(super.reload()) }
+    @discardableResult override func reloadFromOrigin() -> WKNavigation? { began(super.reloadFromOrigin()) }
+    @discardableResult override func go(to item: WKBackForwardListItem) -> WKNavigation? { began(super.go(to: item)) }
+
+    /// A nil navigation began nothing (no history to go to).
+    private func began(_ navigation: WKNavigation?) -> WKNavigation? {
+        if navigation != nil { owningSession?.nookStartedNavigation() }
+        return navigation
+    }
+
     override func rightMouseDown(with event: NSEvent) {
         owningSession?.activate()
         // Ensure this webview becomes first responder so willOpenMenu gets called
@@ -109,7 +126,16 @@ final class FocusableWKWebView: WKWebView, SessionWebView {
     }
 
     /// Never while hidden under the person's page as the agent's: it would take their typing.
-    override var acceptsFirstResponder: Bool { !(superview is AgentPageHostView) }
+    override var acceptsFirstResponder: Bool { !(superview is AgentPageHostView || superview is LookupReaderHostView) }
+
+    // A page under the error page takes no keys: Space would start a video nobody can see.
+    override func keyDown(with event: NSEvent) {
+        if owningSession?.loadError == nil { super.keyDown(with: event) }
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        owningSession?.loadError == nil && super.performKeyEquivalent(with: event)
+    }
 
     /// WebKit throttles a page whose window it thinks is occluded (1 Hz timers, no rendering), and
     /// the agent's page usually sits under the person's. `_setWindowOcclusionDetectionEnabled:`
@@ -127,7 +153,7 @@ final class FocusableWKWebView: WKWebView, SessionWebView {
     /// their page, once the compositor has finished moving views.
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        guard window == nil, let session = owningSession, session.isAgentPage else { return }
+        guard window == nil, let session = owningSession, session.isAgentPage, !session.isQuiet else { return }
         DispatchQueue.main.async { [weak session] in
             guard let session else { return }
             session.controller?.onAgentPage?(session)
