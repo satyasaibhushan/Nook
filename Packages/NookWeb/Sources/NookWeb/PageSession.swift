@@ -426,10 +426,13 @@ public final class PageSession: NSObject, Identifiable {
             configuration.webExtensionController = extensionController
         }
 
-        // An agent page cannot take the person's screen for element full screen. Its own copy of
-        // the preferences, so other pages keep full screen.
+        // An agent page cannot take the person's screen for element full screen, or ask to read
+        // their clipboard: WebKit asks with a Paste menu in the person's window, which holds the
+        // keyboard and the app's quit until it is answered. Its own copy of the preferences, so
+        // other pages keep both.
         if isAgentPage, let preferences = configuration.preferences.copy() as? WKPreferences {
             preferences.isElementFullscreenEnabled = false
+            BrowserConfiguration.setFeature("DOMPasteAccessRequestsEnabled", false, in: preferences)
             configuration.preferences = preferences
         }
         BrowserConfiguration.installAttentionSchemeHandler(on: configuration)

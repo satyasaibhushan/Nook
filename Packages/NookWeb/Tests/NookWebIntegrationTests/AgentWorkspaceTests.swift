@@ -312,6 +312,37 @@ struct AgentWorkspaceTests {
         #expect(try await view.evaluateJavaScript("window.presses") as? Int == 1)
     }
 
+    @Test func clickCannotRaiseThePasteMenuToReadTheClipboard() async throws {
+        let fixture = Workspace()
+        defer { fixture.cleanUp() }
+        let (page, view, window) = try await clickPage(in: fixture)
+        defer { window.contentView = nil }
+        // Checked first: with requests on, the click below would open the menu and never return.
+        let asks = try pasteRequestsEnabled(in: view.configuration.preferences)
+        try #require(!asks)
+        _ = try await view.evaluateJavaScript("""
+            document.body.innerHTML = '<button id="target">Paste</button><input id="field">';
+            document.querySelector('#target').addEventListener('click', () => {
+              document.querySelector('#field').focus();
+              window.pasted = document.execCommand('paste');
+            });
+            """)
+
+        #expect(try await page.agentClick(["selector": "#target"], force: false).hasPrefix("Clicked"))
+        #expect(try await view.evaluateJavaScript("window.pasted") as? Bool == false)
+    }
+
+    /// Whether a page with these preferences may ask the person for their clipboard.
+    private func pasteRequestsEnabled(in preferences: WKPreferences) throws -> Bool {
+        let list = NSSelectorFromString("_features")
+        let isEnabled = NSSelectorFromString("_isEnabledForFeature:")
+        typealias Features = @convention(c) (AnyClass, Selector) -> NSArray
+        let features = unsafeBitCast((WKPreferences.self as AnyObject).method(for: list), to: Features.self)(WKPreferences.self, list)
+        let feature = try #require(features.first { ($0 as AnyObject).value(forKey: "key") as? String == "DOMPasteAccessRequestsEnabled" })
+        typealias Getter = @convention(c) (AnyObject, Selector, AnyObject) -> Bool
+        return unsafeBitCast(preferences.method(for: isEnabled), to: Getter.self)(preferences, isEnabled, feature as AnyObject)
+    }
+
     private func clickPage(in fixture: Workspace) async throws -> (PageSession, RecordingWebView, NSWindow) {
         let tabs = fixture.tabs
         let caller = try tabs.startAgentCaller(id: "test", name: "Test", logins: nil)
