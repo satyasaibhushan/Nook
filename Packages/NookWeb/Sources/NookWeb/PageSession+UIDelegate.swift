@@ -267,7 +267,20 @@ extension PageSession: WKUIDelegate {
         completionHandler: @escaping ([URL]?) -> Void
     ) {
 
-        guard !isAgentPage, let alerts = controller?.alerts else { return completionHandler(nil) }
+        if let answer = agentFileChooser {
+            agentFileChooser = nil
+            return completionHandler(answer(parameters.allowsMultipleSelection))
+        }
+        // A chooser an agent's own call opened has nobody to answer a panel, and neither has a
+        // page no window shows. The person clicking in an Agent space tab gets the panel.
+        if isAgentPage {
+            let agentCalling = (controller?.agentCaller(owning: itemID)?.callsInFlight ?? 0) > 0
+            if isQuiet || agentCalling || controller?.isVisibleInAnyWindow(itemID) != true {
+                recordAgentDialog("file chooser: cancelled. Attach files with uploadFile.")
+                return completionHandler(nil)
+            }
+        }
+        guard let alerts = controller?.alerts else { return completionHandler(nil) }
         alerts.presentOpenPanel(
             allowsMultipleSelection: parameters.allowsMultipleSelection,
             allowsDirectories: parameters.allowsDirectories,

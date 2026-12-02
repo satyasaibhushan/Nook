@@ -263,6 +263,9 @@ public final class PageSession: NSObject, Identifiable {
     }
     /// Whether an agent page's confirm and prompt are accepted; an agent sets it around one action.
     @ObservationIgnored public var agentAcceptsDialogs = false
+    /// Answers the next file chooser this page opens in place of a panel, told whether the input
+    /// takes several files; an agent sets it around one upload.
+    @ObservationIgnored public var agentFileChooser: ((_ allowsMultiple: Bool) -> [URL])?
     /// An open-in-another-app sheet is up, so a redirect loop cannot stack more.
     @ObservationIgnored var externalAppConfirmPending = false
     /// URL rewrites since the last commit; capped so a server redirecting back cannot loop us.
