@@ -3,11 +3,11 @@
 //  PageSession+AgentInput.swift
 //  NookWeb
 //
-//  Clicks and typing for DevMCP agents. A click is a real mouse event sent to the page's view,
-//  so the page sees a trusted click at the element's centre; text goes in through the view's
-//  text input, as typing does. Neither goes through the window, so the person's focus and key
-//  window stay as they are. Finding elements runs in the picker's isolated world, where
-//  snapshot refs live.
+//  Clicks and typing for DevMCP agents. A click is a real mouse event handed to WebKit, so the
+//  page sees a trusted click at the element's centre; text goes in through the view's text
+//  input, as typing does. Neither goes through the window or the app's handling of the person's
+//  mouse, so the person's focus and key window stay as they are. Finding elements runs in the
+//  picker's isolated world, where snapshot refs live.
 //
 //  Keys are the exception: a native key event WebKit leaves unhandled is resent to the app's
 //  key window, which is the person's, so keys are synthetic events plus their default action.
@@ -101,18 +101,29 @@ extension PageSession {
         // Clicking a view does not make it first responder; keep it so if WebKit tries.
         let responder = window.firstResponder
         defer { if window.firstResponder !== responder { window.makeFirstResponder(responder) } }
-        for type in [NSEvent.EventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+        let handlers: [(NSEvent.EventType, Selector)] = [
+            (.mouseMoved, #selector(NSResponder.mouseMoved(with:))),
+            (.leftMouseDown, #selector(NSResponder.mouseDown(with:))),
+            (.leftMouseUp, #selector(NSResponder.mouseUp(with:))),
+        ]
+        for (type, handler) in handlers {
             guard let event = NSEvent.mouseEvent(
                 with: type, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                 windowNumber: window.windowNumber, context: nil, eventNumber: 0,
                 clickCount: type == .mouseMoved ? 0 : 1, pressure: type == .leftMouseDown ? 1 : 0)
             else { continue }
-            switch type {
-            case .mouseMoved: view.mouseMoved(with: event)
-            case .leftMouseDown: view.mouseDown(with: event)
-            default: view.mouseUp(with: event)
-            }
+            Self.sendToWebKit(event, handler, of: view)
         }
+    }
+
+    /// Hands `event` to WebKit's own handler, past any override in the view's subclass. The app's
+    /// overrides are for the person's mouse: they take the window's keyboard focus (ending
+    /// whatever the person is typing), activate the tab and may wait on the person's next mouse
+    /// event to drag the window. An agent's click must do none of that.
+    private static func sendToWebKit(_ event: NSEvent, _ handler: Selector, of view: WKWebView) {
+        typealias Handler = @convention(c) (AnyObject, Selector, NSEvent) -> Void
+        guard let method = class_getInstanceMethod(WKWebView.self, handler) else { return }
+        unsafeBitCast(method_getImplementation(method), to: Handler.self)(view, handler, event)
     }
 
     /// Types `text` at the page's focused element, as the keyboard's text input would.

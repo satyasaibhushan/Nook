@@ -240,18 +240,45 @@ struct AgentWorkspaceTests {
         defer { fixture.cleanUp() }
         let (page, view, window) = try await clickPage(in: fixture)
         defer { window.contentView = nil }
+        // The page's listener is there first, so it can keep the click from the agent's.
         _ = try await view.evaluateJavaScript("""
             document.body.innerHTML = '<button id="target">Continue</button>';
+            window.addEventListener('click', e => { if (window.swallow) e.stopImmediatePropagation(); }, true);
+            window.swallow = true;
             """)
-        view.clickXOffset = nil
         let error = await #expect(throws: AgentInputError.self) {
             try await page.agentClick(["selector": "#target"], force: false)
         }
         #expect(error?.localizedDescription.contains("The page did not report a mouse click") == true)
 
-        view.clickXOffset = 0
+        _ = try await view.evaluateJavaScript("window.swallow = false")
         let next = try await page.agentClick(["selector": "#target"], force: false)
         #expect(next.hasPrefix("Clicked button \"Continue\""))
+    }
+
+    @Test func clickLeavesThePersonsFocusAndTheViewsOwnMouseHandlingAlone() async throws {
+        let fixture = Workspace()
+        defer { fixture.cleanUp() }
+        let (page, view, window) = try await clickPage(in: fixture)
+        defer { window.contentView = nil }
+        // As in the app: the agent's page shares a window with the field the person types in.
+        let content = NSView(frame: view.frame)
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 200, height: 24))
+        content.addSubview(view)
+        content.addSubview(field)
+        window.contentView = content
+        #expect(window.makeFirstResponder(field))
+        let editor = try #require(field.currentEditor())
+        _ = try await view.evaluateJavaScript("""
+            document.body.innerHTML = '<button id="target" style="position:absolute;top:100px;left:100px">Continue</button>';
+            """)
+
+        let result = try await page.agentClick(["selector": "#target"], force: false)
+
+        #expect(result.hasPrefix("Clicked button \"Continue\""))
+        #expect(view.personMouseEvents == 0)
+        #expect(window.firstResponder === editor)
+        #expect(field.currentEditor() === editor)
     }
 
     private func clickPage(in fixture: Workspace) async throws -> (PageSession, RecordingWebView, NSWindow) {
@@ -337,28 +364,27 @@ private final class Workspace: WebViewProvider, PageSessionDelegate {
 
 private final class RecordingWebView: WKWebView {
     private(set) var requests: [URLRequest] = []
-    var clickXOffset: CGFloat? = 0
+    /// Moves where an agent's click lands, as a page that shifted after the click was aimed.
+    var clickXOffset: CGFloat = 0
+    /// Presses that came through the view, as the person's do.
+    private(set) var personMouseEvents = 0
 
     override func load(_ request: URLRequest) -> WKNavigation? {
         requests.append(request)
         return super.load(request)
     }
 
+    // The app's view takes the keyboard focus on the person's press.
     override func mouseDown(with event: NSEvent) {
-        if let click = offsetClick(event) { super.mouseDown(with: click) }
+        personMouseEvents += 1
+        window?.makeFirstResponder(self)
+        super.mouseDown(with: event)
     }
 
-    override func mouseUp(with event: NSEvent) {
-        if let click = offsetClick(event) { super.mouseUp(with: click) }
-    }
-
-    private func offsetClick(_ event: NSEvent) -> NSEvent? {
-        guard let clickXOffset else { return nil }
-        if clickXOffset == 0 { return event }
-        var location = event.locationInWindow
-        location.x += clickXOffset
-        return NSEvent.mouseEvent(with: event.type, location: location, modifierFlags: event.modifierFlags,
-                                  timestamp: event.timestamp, windowNumber: event.windowNumber, context: nil,
-                                  eventNumber: event.eventNumber, clickCount: event.clickCount, pressure: event.pressure)
+    // An agent's click maps its point to the window through this.
+    override func convert(_ point: NSPoint, to view: NSView?) -> NSPoint {
+        var converted = super.convert(point, to: view)
+        if view == nil { converted.x += clickXOffset }
+        return converted
     }
 }
