@@ -288,6 +288,7 @@ private final class Workspace: WebViewProvider, PageSessionDelegate {
     func saveFile(_ data: Data, suggestedFilename: String, originalURL: URL, from webView: WKWebView) {}
     func toggleFullScreen(for webView: WKWebView) -> Bool { false }
     func presentPeek(url: URL, from session: PageSession) {}
+    func lookupAction(card: Int, from session: PageSession) {}
     func presentPopupWindow(_ session: PageSession) { Issue.record("Agent popups stay in the workspace") }
     func handleAuthenticationChallenge(
         _ challenge: URLAuthenticationChallenge, for session: PageSession,
