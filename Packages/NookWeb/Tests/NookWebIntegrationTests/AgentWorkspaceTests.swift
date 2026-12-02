@@ -281,6 +281,37 @@ struct AgentWorkspaceTests {
         #expect(field.currentEditor() === editor)
     }
 
+    @Test func clickFocusesAMenuSelectWithoutOpeningItsMenu() async throws {
+        let fixture = Workspace()
+        defer { fixture.cleanUp() }
+        let (page, view, window) = try await clickPage(in: fixture)
+        defer { window.contentView = nil }
+        _ = try await view.evaluateJavaScript("""
+            document.body.innerHTML =
+              '<select id="menu" aria-label="Relocate"><option value="">Please Select</option><option value="y">Yes</option><option value="n">No</option></select>' +
+              '<select id="list" aria-label="Shift" size="3" style="position:absolute;top:100px;left:100px"><option>Day</option><option>Night</option></select>';
+            window.presses = 0;
+            addEventListener('mousedown', () => window.presses++, true);
+            """)
+
+        let result = try await page.agentClick(["selector": "#menu"], force: false)
+        #expect(result.contains("without clicking"))
+        #expect(result.hasSuffix("Options: Please Select, Yes, No"))
+        #expect(try await view.evaluateJavaScript("document.activeElement.id") as? String == "menu")
+        #expect(try await view.evaluateJavaScript("window.presses") as? Int == 0)
+
+        // What the answer points to: fill's script path finds the select and sets it.
+        let field = try #require(await page.agentScript("return __nookAgent.focusField({ selector: '#menu' }, false)") as? [String: Any])
+        let ref = try #require(field["ref"] as? String)
+        #expect(field["select"] as? Bool == true)
+        #expect(try await page.agentScript("return __nookAgent.selectOption(ref, 'Yes')", arguments: ["ref": ref]) as? String == "Yes")
+        #expect(try await view.evaluateJavaScript("document.querySelector('#menu').value") as? String == "y")
+
+        // A list box shows no menu, so it takes the click.
+        #expect(try await page.agentClick(["selector": "#list"], force: false).hasPrefix("Clicked"))
+        #expect(try await view.evaluateJavaScript("window.presses") as? Int == 1)
+    }
+
     private func clickPage(in fixture: Workspace) async throws -> (PageSession, RecordingWebView, NSWindow) {
         let tabs = fixture.tabs
         let caller = try tabs.startAgentCaller(id: "test", name: "Test", logins: nil)

@@ -9,6 +9,9 @@
 //  mouse, so the person's focus and key window stay as they are. Finding elements runs in the
 //  picker's isolated world, where snapshot refs live.
 //
+//  A hidden agent page still sits in the person's window, so a click never opens a native menu
+//  either: the menu is a window of its own, shown on their screen and holding the keyboard.
+//
 //  Keys are the exception: a native key event WebKit leaves unhandled is resent to the app's
 //  key window, which is the person's, so keys are synthetic events plus their default action.
 //
@@ -68,6 +71,10 @@ extension PageSession {
         }
         if spot["outside"] as? Bool == true {
             throw AgentInputError.page("The centre of \(element) is outside the viewport after scrolling.")
+        }
+        if let menu = spot["menu"] as? String {
+            let options = (spot["options"] as? [String] ?? []).joined(separator: ", ")
+            return "Focused \(menu) without clicking: its menu is a native one agents cannot use. Choose an option with fill. Options: \(options)"
         }
 
         try agentClick(at: CGPoint(x: spot["x"] as? Double ?? 0, y: spot["y"] as? Double ?? 0),
@@ -214,6 +221,8 @@ enum AgentInputScript {
       function matchesClickTarget(el, hit) {
         return hit === el || el.contains(hit) || el.control === hit || hit.control === el;
       }
+      // A select drawn as a button: a real click opens a native menu, where a list box takes it.
+      function opensMenu(el) { return el instanceof HTMLSelectElement && !el.multiple && el.size <= 1; }
       let pendingClick = null;
       window.addEventListener('click', e => {
         if (!pendingClick || !(e.target instanceof Element)) return;
@@ -240,6 +249,12 @@ enum AgentInputScript {
         const hit = document.elementFromPoint(out.x, out.y);
         if (!hit) out.outside = true;
         else if (!matchesClickTarget(el, hit)) out.covered = describe(hit);
+        else if (handler && opensMenu(hit)) {
+          hit.focus();
+          out.menu = describe(hit);
+          out.options = [...hit.options].map(o => o.text.trim()).filter(Boolean).slice(0, 100);
+          return out;
+        }
         if (handler && !out.outside && !out.covered) pendingClick = { el, handler };
         return out;
       }
@@ -259,7 +274,7 @@ enum AgentInputScript {
         if (!field) throw new Error(describe(el) + ' is not a text field');
         if (el.disabled || el.readOnly) throw new Error(describe(el) + ' is ' + (el.disabled ? 'disabled' : 'read-only'));
         el.focus();
-        if (el.tagName === 'SELECT') return { element: describe(el), select: true };
+        if (el.tagName === 'SELECT') return { element: describe(el), ref: P.ref(el), select: true };
         if (el.isContentEditable) {
           const range = document.createRange();
           range.selectNodeContents(el);
