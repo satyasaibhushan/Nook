@@ -290,6 +290,43 @@ enum AgentInputScript {
         return option.text.trim();
       }
 
+      // uploadFile: the file input `spec` names, itself or through its label, watched for the
+      // change its files cause. Uploaders often empty or replace the input in that handler, so
+      // the files are read as the event passes.
+      const listed = input => [...input.files].map(f => ({ name: f.name, size: f.size, type: f.type }));
+      let upload = null;
+      function fileInput(spec) {
+        const el = find(spec);
+        const isFile = e => e instanceof HTMLInputElement && e.type === 'file';
+        // The input, its label (or text inside the label), or an element around exactly one input.
+        const labelled = el.closest('label')?.control, inside = el.querySelectorAll('input[type=file]');
+        const input = isFile(el) ? el : isFile(labelled) ? labelled : inside.length === 1 ? inside[0] : null;
+        if (!input) return { element: describe(el) };
+        if (input.disabled) throw new Error(describe(input) + ' is disabled.');
+        const watch = upload = { input, changed: false, files: [], before: JSON.stringify(listed(input)) };
+        input.addEventListener('change', () => { watch.changed = true; watch.files = listed(input); }, { capture: true, once: true });
+        return { element: describe(input), ref: P.ref(input), multiple: input.multiple };
+      }
+      function attachedFiles() {
+        if (!upload) return null;
+        const files = upload.changed ? upload.files : listed(upload.input);
+        // Picking the files an input already holds changes nothing, so WebKit sends no event.
+        return { changed: upload.changed, files, same: !upload.changed && JSON.stringify(files) === upload.before };
+      }
+      // When the input opened no chooser: set its files as a drop does, with the events a pick fires.
+      function setFiles(ref, files) {
+        const el = P.resolve(ref);
+        if (!el) throw new Error('The file input left the page');
+        const data = new DataTransfer();
+        for (const f of files) {
+          const bytes = Uint8Array.from(atob(f.base64), c => c.charCodeAt(0));
+          data.items.add(new File([bytes], f.name, { type: f.type, lastModified: f.modified }));
+        }
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'files').set.call(el, data.files);
+        el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+      }
+
       // Keys: the page gets keydown, keypress and keyup events; when it does not prevent the
       // keydown, Nook performs what the key does. Native work comes back as { command } or { text }.
       const CODES = { Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46, ' ': 32, ArrowLeft: 37, ArrowUp: 38,
@@ -375,7 +412,8 @@ enum AgentInputScript {
         };
       }
 
-      window.__nookAgent = { find, describe, locate, scriptClick, focusField, fieldValue, setValue, selectOption, keyDown, keyUp, probe };
+      window.__nookAgent = { find, describe, locate, scriptClick, focusField, fieldValue, setValue, selectOption,
+        fileInput, attachedFiles, setFiles, keyDown, keyUp, probe };
     })();
     """
 }

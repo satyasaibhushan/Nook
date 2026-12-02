@@ -74,6 +74,20 @@ struct DevMCPFilesCheck {
         precondition(DevMCPFiles.cookies([cookie(".example.com", "/sho")], for: page).isEmpty)
         precondition(DevMCPFiles.cookies([cookie(".example.com", secure: true)], for: URL(string: "http://www.example.com/")!).isEmpty)
         precondition(DevMCPFiles.cookies([cookie(".example.com", expires: Date(timeIntervalSinceNow: -60))], for: page).isEmpty)
+
+        // uploadFile's paths: one path or a list, each an existing readable file.
+        let resume = tmp.appendingPathComponent("resume.pdf")
+        try Data("%PDF".utf8).write(to: resume)
+        func uploadError(_ paths: Any?) -> String? {
+            do { _ = try DevMCPFiles.uploads(paths); return nil } catch { return error.localizedDescription }
+        }
+        let one = try DevMCPFiles.uploads(resume.path), two = try DevMCPFiles.uploads([resume.path, resume.path])
+        precondition(one.map(\.lastPathComponent) == ["resume.pdf"] && two.count == 2)
+        precondition(uploadError(nil) != nil && uploadError([String]()) != nil && uploadError(7) != nil)
+        precondition(uploadError("resume.pdf")?.contains("not an absolute path") == true)
+        precondition(uploadError(tmp.path)?.contains("is a folder") == true)
+        let missing = tmp.appendingPathComponent("missing.pdf").path
+        precondition(uploadError([resume.path, missing]) == "No file at \(missing).", "one bad path fails the whole call")
         print("DevMCPFilesCheck passed")
     }
 }

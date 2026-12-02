@@ -3,12 +3,13 @@
 //  DevMCPActions.swift
 //  Nook
 //
-//  What an agent does to a page: click, fill, press. Each answers with what followed the action
+//  What an agent does to a page: click, fill, press, upload. Each answers with what followed the action
 //  (a navigation, a new tab, a dialog, console errors, the outline's change), so the agent knows
 //  whether it worked without a second call.
 //
 
 import Foundation
+import UniformTypeIdentifiers
 import NookWeb
 
 extension DevMCPServer {
@@ -29,6 +30,18 @@ extension DevMCPServer {
                 "key": ["type": "string"], "ref": ["type": "string"], "selector": ["type": "string"],
                 "dialogs": dialogsProperty,
             ], "required": ["key"]]
+        ),
+        AIToolDefinition(
+            name: "uploadFile",
+            description: "Attach local files to a file input. paths lists their absolute paths; ref, selector or text names the <input type=\"file\"> (a hidden one works), its label, or an element holding just that input. The file chooser the input opens is answered with the files, so the page gets the files and the input and change events a person's pick gives it. When the page makes its input only on a click (an Upload button), name that control and pass click: true: it is clicked and the chooser it opens takes the files. Answers with the files attached and what followed, as clickElement does.",
+            parameters: ["type": "object", "properties": [
+                "paths": ["type": "array", "items": ["type": "string"],
+                          "description": "Absolute paths of the files; more than one only for an input that takes several."],
+                "ref": ["type": "string"], "selector": ["type": "string"], "text": ["type": "string"],
+                "click": ["type": "boolean", "description": "The element is not the input but the control that opens the file chooser: click it."],
+                "force": ["type": "boolean", "description": "With click: click from script even when the control is hidden or covered."],
+                "dialogs": dialogsProperty,
+            ], "required": ["paths"]]
         ),
     ]
 
@@ -77,19 +90,22 @@ extension DevMCPServer {
         switch name {
         case "fill": did = try await fill(session, spec: spec, args)
         case "press": did = try await press(session, spec: spec, key: args["key"] as? String ?? "")
-        default:
-            let force = args["force"] as? Bool == true
-            // WebKit can leave a script evaluation pending while the page is busy.
-            guard let result: Result<String, Error> = await withTimeout(2, operation: {
-                do { return .success(try await session.agentClick(spec, force: force)) }
-                catch { return .failure(error) }
-            }) else {
-                throw ActionError("The page did not answer the click within 2s. Check the page and open tabs before retrying.")
-            }
-            did = try result.get()
+        case "uploadFile": did = try await upload(session, spec: spec, args)
+        default: did = try await click(session, spec: spec, force: args["force"] as? Bool == true)
         }
         let report = await actionReport(session, since: start, tabs: tabs, caller: caller)
         return text(([did] + report).joined(separator: "\n"))
+    }
+
+    private func click(_ session: PageSession, spec: [String: String], force: Bool) async throws -> String {
+        // WebKit can leave a script evaluation pending while the page is busy.
+        guard let result: Result<String, Error> = await withTimeout(2, operation: {
+            do { return .success(try await session.agentClick(spec, force: force)) }
+            catch { return .failure(error) }
+        }) else {
+            throw ActionError("The page did not answer the click within 2s. Check the page and open tabs before retrying.")
+        }
+        return try result.get()
     }
 
     private static func targetSpec(_ args: [String: Any]) -> [String: String] {
@@ -135,6 +151,85 @@ extension DevMCPServer {
             did += " " + (try await press(session, spec: ["ref": ref], key: "Enter"))
         }
         return did
+    }
+
+    // MARK: Upload
+
+    private func upload(_ session: PageSession, spec: [String: String], _ args: [String: Any]) async throws -> String {
+        let files = try DevMCPFiles.uploads(args["paths"])
+        guard !spec.isEmpty else { throw ActionError("Pass ref, selector or text.") }
+        // The next chooser the page opens takes the files, as many as its input accepts.
+        var taken: [URL]?
+        session.agentFileChooser = { multiple in
+            let answer = multiple ? files : Array(files.prefix(1))
+            taken = answer
+            return answer
+        }
+        defer { session.agentFileChooser = nil }
+        func chooserAnswered(within seconds: Double) async throws -> Bool {
+            let deadline = ContinuousClock.now + .seconds(seconds)
+            while taken == nil && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(25)) }
+            return taken != nil
+        }
+
+        if args["click"] as? Bool == true {
+            let clicked = try await click(session, spec: spec, force: args["force"] as? Bool == true)
+            guard try await chooserAnswered(within: 5), let taken else {
+                throw ActionError("\(clicked) No file chooser opened within 5s, so nothing was attached.")
+            }
+            let left = files.count - taken.count
+            return "\(clicked) Its file chooser took \(taken.map(\.lastPathComponent).joined(separator: ", "))"
+                + (left > 0 ? "; it takes one file, so \(left) were left out." : ".")
+        }
+
+        guard let target = try await session.agentScript("return __nookAgent.fileInput(spec)", arguments: ["spec": spec]) as? [String: Any],
+              let element = target["element"] as? String else {
+            throw ActionError("Could not find the element.")
+        }
+        guard let ref = target["ref"] as? String else {
+            throw ActionError("\(element) is not a file input. Name the <input type=\"file\">, its label or an element holding just that input, or pass click: true when clicking this element opens the file chooser.")
+        }
+        if files.count > 1, target["multiple"] as? Bool != true {
+            throw ActionError("\(element) takes one file; \(files.count) were passed.")
+        }
+        _ = try await session.agentScript("__nookAgent.scriptClick(ref)", arguments: ["ref": ref])
+        var how = ""
+        if try await !chooserAnswered(within: 2) {
+            // The page kept the click from opening a chooser: hand the input the bytes instead.
+            session.agentFileChooser = nil
+            let payload: [[String: Any]] = try files.map {
+                let modified = try $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? Date()
+                return ["name": $0.lastPathComponent, "base64": try Data(contentsOf: $0).base64EncodedString(),
+                        "type": UTType(filenameExtension: $0.pathExtension)?.preferredMIMEType ?? "application/octet-stream",
+                        "modified": (modified.timeIntervalSince1970 * 1000).rounded()]
+            }
+            _ = try await session.agentScript("__nookAgent.setFiles(ref, files)", arguments: ["ref": ref, "files": payload])
+            how = " from script (the input opened no file chooser)"
+        }
+
+        // WebKit hands the page the chooser's files a moment after the answer. A page that
+        // navigates on the change has no input left to read; the names passed stand in.
+        var attached: [String: Any]?
+        let deadline = ContinuousClock.now + .seconds(1)
+        repeat {
+            attached = (try? await session.agentScript("return __nookAgent.attachedFiles()")) as? [String: Any]
+            if attached == nil || attached?["changed"] as? Bool == true { break }
+            try await Task.sleep(for: .milliseconds(50))
+        } while ContinuousClock.now < deadline
+        guard let attached else {
+            return "Attached \(files.map(\.lastPathComponent).joined(separator: ", ")) to \(element)\(how)."
+        }
+        let held = (attached["files"] as? [[String: Any]] ?? []).map {
+            "\($0["name"] as? String ?? "") (\(($0["type"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "no type"), \(($0["size"] as? NSNumber)?.intValue ?? 0) bytes)"
+        }
+        let changed = attached["changed"] as? Bool == true
+        guard !held.isEmpty else {
+            throw ActionError("\(element) holds no file after the upload\(how)\(changed ? ", though its change event fired" : " and no change event fired").")
+        }
+        let event = changed ? "The change event fired."
+            : attached["same"] as? Bool == true ? "It already held the same files, so no change event fired."
+            : "The change event did not fire."
+        return "Attached \(held.joined(separator: ", ")) to \(element)\(how). \(event)"
     }
 
     // MARK: Press

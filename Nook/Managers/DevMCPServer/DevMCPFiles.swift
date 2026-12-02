@@ -63,6 +63,31 @@ enum DevMCPFiles {
                 "text/plain": "txt", "video/mp4": "mp4"][type]
     }
 
+    /// The files uploadFile's `paths` names: one absolute path or a list of them, a leading ~
+    /// being the home folder. Throws naming every path that is not a readable file.
+    static func uploads(_ paths: Any?) throws -> [URL] {
+        let list = (paths as? String).map { [$0] } ?? paths as? [String] ?? []
+        guard !list.isEmpty else { throw DevMCPUploadError("Pass paths: the absolute path of a file, or a list of them.") }
+        var urls: [URL] = [], problems: [String] = []
+        for raw in list {
+            let path = (raw as NSString).expandingTildeInPath
+            var isFolder: ObjCBool = false
+            if !path.hasPrefix("/") {
+                problems.append("\(raw) is not an absolute path")
+            } else if !FileManager.default.fileExists(atPath: path, isDirectory: &isFolder) {
+                problems.append("No file at \(path)")
+            } else if isFolder.boolValue {
+                problems.append("\(path) is a folder")
+            } else if !FileManager.default.isReadableFile(atPath: path) {
+                problems.append("\(path) cannot be read")
+            } else {
+                urls.append(URL(fileURLWithPath: path).standardizedFileURL)
+            }
+        }
+        guard problems.isEmpty else { throw DevMCPUploadError(problems.joined(separator: ". ") + ".") }
+        return urls
+    }
+
     /// FNV-1a, 8 hex digits: stable across launches, unlike `hashValue`.
     static func hash(_ s: String) -> String {
         var h: UInt32 = 2_166_136_261
@@ -83,6 +108,12 @@ enum DevMCPFiles {
             return domainOK && pathOK && (!c.isSecure || url.scheme == "https") && (c.expiresDate.map { $0 > now } ?? true)
         }
     }
+}
+
+struct DevMCPUploadError: LocalizedError {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
 }
 
 /// The download tool's job: fetches `urls` into `dir` six at a time with the page's cookies,
