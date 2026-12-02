@@ -245,10 +245,8 @@ extension TabsController {
         }
         window.multiSelection.clear()
         // An agent tab never pulls a window into the Agent space; the person opens it to watch.
-        if isInAgentSpace(itemID) {
-            guard window.spaceID == agentSpaceID else { return selectForAgent(itemID) }
-            agentCaller(owning: itemID)?.currentTab = itemID
-        }
+        // Watching leaves the tab the agent's tools act on alone.
+        if isInAgentSpace(itemID), window.spaceID != agentSpaceID { return selectForAgent(itemID) }
         let movedSpace = source.spaceID(of: itemID).map { $0 != window.spaceID } ?? false
         if let spaceID = source.spaceID(of: itemID) {
             window.spaceID = spaceID

@@ -6,7 +6,8 @@
 //  The Agent space: where DevMCP agents browse. Each connected agent (an MCP session) is a
 //  caller with a folder of its own tabs and a website data store of its own, empty or holding a
 //  one-way copy of one space's cookies, so nothing an agent does signs the person in or out.
-//  Agent activity never changes what a window shows; the person opens the space to watch.
+//  Agent activity never changes the space a window shows; the person opens the space to watch,
+//  and a window there stays with the agent whose tab the person picked.
 //
 
 import Foundation
@@ -239,15 +240,19 @@ extension TabsController {
         return profile
     }
 
-    /// Makes `itemID` its caller's current tab. Windows showing the Agent space show it; the
-    /// others only remember it for when the person opens the space. The page loads either way;
-    /// with `makeCurrent` false only that happens, for a tab addressed by name.
+    /// Makes `itemID` its caller's current tab. A window showing the Agent space shows it unless
+    /// the person is watching another agent's tab there; the others only remember it for when
+    /// the person opens the space. The page loads either way; with `makeCurrent` false only
+    /// that happens, for a tab addressed by name.
     public func selectForAgent(_ itemID: UUID, makeCurrent: Bool = true) {
         guard let agent = agentSpaceID, tree.spaceID(of: itemID) == agent else { return }
-        if makeCurrent { agentCaller(owning: itemID)?.currentTab = itemID }
+        let caller = agentCaller(owning: itemID)
+        if makeCurrent { caller?.currentTab = itemID }
         for other in regularWindows where makeCurrent {
             if other.spaceID == agent {
-                if other.selectedItemID != itemID { select(itemID, in: other) }
+                // Agents working side by side would otherwise pull the window back and forth.
+                let watched = other.selectedItemID.flatMap { agentCaller(owning: $0) }
+                if other.selectedItemID != itemID, watched == nil || watched === caller { select(itemID, in: other) }
             } else {
                 other.selectedItemBySpace[agent] = itemID
                 other.emptiedSpaces.remove(agent)

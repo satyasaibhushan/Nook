@@ -84,6 +84,37 @@ struct AgentWorkspaceTests {
         if mode != .noWindow { #expect(window.selectedItemID == openerID) }
     }
 
+    @Test func windowStaysWithTheWatchedAgentAndWatchingLeavesCurrentTabsAlone() async throws {
+        let fixture = Workspace()
+        defer { fixture.cleanUp() }
+        let tabs = fixture.tabs
+        let window = BrowserWindowState()
+        tabs.attach(window: window)
+        tabs.windowRegistry.register(window)
+        tabs.windowRegistry.setActive(window)
+        let first = try tabs.startAgentCaller(id: "first", name: "First", logins: nil)
+        let second = try tabs.startAgentCaller(id: "second", name: "Second", logins: nil)
+        tabs.setSpace(try #require(tabs.agentSpaceID), in: window)
+
+        let firstA = try #require(await tabs.openAgentTab(blank, for: first))
+        #expect(window.selectedItemID == firstA)
+        let secondA = try #require(await tabs.openAgentTab(blank, for: second))
+        let secondB = try #require(await tabs.openAgentTab(blank, for: second))
+        #expect(window.selectedItemID == firstA)
+        #expect(tabs.agentCurrentTab(of: second) == secondB)
+        let firstB = try #require(await tabs.openAgentTab(blank, for: first))
+        #expect(window.selectedItemID == firstB)
+
+        tabs.select(secondA, in: window)
+        #expect(window.selectedItemID == secondA)
+        #expect(tabs.agentCurrentTab(of: second) == secondB)
+        tabs.selectForAgent(firstA)
+        #expect(window.selectedItemID == secondA)
+        #expect(tabs.agentCurrentTab(of: first) == firstA)
+        tabs.selectForAgent(secondB)
+        #expect(window.selectedItemID == secondB)
+    }
+
     @Test func emptyWorkspaceRecopiesTheSourceCookiesOnNextOpen() async throws {
         let fixture = Workspace()
         defer { fixture.cleanUp() }
