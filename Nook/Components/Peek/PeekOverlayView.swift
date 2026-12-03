@@ -116,19 +116,39 @@ struct PeekOverlayView: View {
         .nookFloatingSurface(in: NookDesign.Radius.shape(NookDesign.Radius.md))
     }
 
-    /// Close, split and new tab: standalone icon buttons on one floating card, readable over any page.
+    /// Close, split, new tab and another space: standalone icon buttons on one floating card,
+    /// readable over any page. Each tooltip names its key, read from the shortcut settings.
     private var actionButtons: some View {
-        VStack(spacing: NookDesign.Spacing.xxs) {
+        let openKey = browserManager.keyboardShortcutManager?.shortcut(for: .openPeekAsTab)?.keyCombination.displayString
+        let otherSpaces = tabs.spaces(visibleIn: windowState).filter { $0.id != windowState.spaceID }
+        return VStack(spacing: NookDesign.Spacing.xxs) {
             Button(action: { peek.dismissPeek() }) {
                 Image(systemName: "xmark")
             }
+            // Escape is routed by the window, not the shortcut settings.
+            .help("Close Peek (Esc)")
             // Disabled while the window is already split.
             Button(action: { peek.moveToSplitView() }) {
                 Image(systemName: "square.split.2x1")
             }
             .disabled(!peek.canEnterSplitView)
+            .help("Open in Split View")
             Button(action: { peek.moveToNewTab() }) {
                 Image(systemName: "plus.square.on.square")
+            }
+            .help(openKey.map { "Open as Tab (\($0))" } ?? "Open as Tab")
+            if !otherSpaces.isEmpty {
+                Menu {
+                    ForEach(otherSpaces) { space in
+                        Button("Open in \(space.name)") { peek.moveToNewTab(inSpace: space.id) }
+                    }
+                } label: {
+                    Image(systemName: "arrow.right.square")
+                }
+                .menuStyle(.button)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help(openKey.map { "Open in Another Space (or switch space, then \($0))" } ?? "Open in Another Space")
             }
         }
         .nookIconButtons()

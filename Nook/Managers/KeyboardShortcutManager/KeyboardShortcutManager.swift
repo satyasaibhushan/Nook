@@ -18,7 +18,7 @@ class KeyboardShortcutManager {
     private let userDefaults = UserDefaults.standard
     private let shortcutsKey = "keyboard.shortcuts"
     private let shortcutsVersionKey = "keyboard.shortcuts.version"
-    private let currentVersion = 13 // Increment when adding new shortcuts; 13 added Open Attention (Cmd+Opt+A); 12 took Cmd+Z back from Undo Close Tab; 11 added Pin/Unpin Tab (Cmd+D) and Stop Loading (Cmd+.); 10 added Go to Space 1-9 (Ctrl+1-9) and moved Next/Previous Space to Cmd+Opt+arrows
+    private let currentVersion = 14 // Increment when adding new shortcuts; 14 added Open Peek as Tab (Cmd+O); 13 added Open Attention (Cmd+Opt+A); 12 took Cmd+Z back from Undo Close Tab; 11 added Pin/Unpin Tab (Cmd+D) and Stop Loading (Cmd+.); 10 added Go to Space 1-9 (Ctrl+1-9) and moved Next/Previous Space to Cmd+Opt+arrows
 
     /// Defaults that changed key: a user still on the old key gets the new one.
     private let movedDefaults: [(action: ShortcutAction, from: KeyCombination, version: Int)] = [
@@ -279,7 +279,12 @@ class KeyboardShortcutManager {
               shortcut.isEnabled else {
             return false
         }
-        
+
+        // Peek's own key is taken only while Peek is up; otherwise the page keeps it.
+        if shortcut.action == .openPeekAsTab {
+            guard let windowId = windowRegistry?.activeWindow?.id,
+                  browserManager?.peekManager.isShowing(in: windowId) == true else { return false }
+        }
 
         // MARK: - Website Shortcut Conflict Resolution
         // Check if this shortcut conflicts with a website shortcut
@@ -487,7 +492,8 @@ class KeyboardShortcutManager {
     private func executeInMiniWindow(_ action: ShortcutAction, _ window: MiniBrowserWindow) -> Bool {
         guard let page = window.page, let webView = page.webView else { return false }
         switch action {
-        case .newWindow, .closeBrowser, .togglePinTab:
+        // The mini window answers Open Peek as Tab's default key itself, as Open in Space.
+        case .newWindow, .closeBrowser, .togglePinTab, .openPeekAsTab:
             return false
         case .openAttention:
             browserManager?.openAttention()
@@ -669,6 +675,8 @@ class KeyboardShortcutManager {
                 browserManager.stopLoadingCurrentPage()
             case .openAttention:
                 browserManager.openAttention()
+            case .openPeekAsTab:
+                browserManager.peekManager.moveToNewTab()
             }
 
         }

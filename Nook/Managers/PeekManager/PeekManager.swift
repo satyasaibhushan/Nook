@@ -80,6 +80,13 @@ final class PeekManager {
         browserManager.tabs.adopt(page, in: window, from: openerID)
     }
 
+    /// Moves the page to a tab in another space of its window, which switches to that space.
+    func moveToNewTab(inSpace spaceID: UUID) {
+        guard let window = page?.detachedWindow, let browserManager else { return }
+        browserManager.tabs.setSpace(spaceID, in: window)
+        moveToNewTab()
+    }
+
     var canEnterSplitView: Bool {
         guard let browserManager, let windowId else { return false }
         return !browserManager.splitManager.isSplit(for: windowId)

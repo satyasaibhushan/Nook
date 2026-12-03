@@ -106,6 +106,7 @@ enum ShortcutAction: String, CaseIterable, Hashable, Codable {
     case togglePinTab = "toggle_pin_tab"                       // Cmd+D
     case stopLoading = "stop_loading"                          // Cmd+.
     case openAttention = "open_attention"                      // Cmd+Option+A
+    case openPeekAsTab = "open_peek_as_tab"                    // Cmd+O, while Peek is open
 
     var displayName: String {
         switch self {
@@ -169,6 +170,7 @@ enum ShortcutAction: String, CaseIterable, Hashable, Codable {
         case .togglePinTab: return "Pin/Unpin Tab"
         case .stopLoading: return "Stop Loading"
         case .openAttention: return "Open Attention"
+        case .openPeekAsTab: return "Open Peek as Tab"
         }
     }
 
@@ -181,7 +183,7 @@ enum ShortcutAction: String, CaseIterable, Hashable, Codable {
         switch self {
         case .goBack, .goForward, .refresh, .clearCookiesAndRefresh, .stopLoading:
             return .navigation
-        case .newTab, .closeTab, .undoCloseTab, .nextTab, .previousTab, .goToTab1, .goToTab2, .goToTab3, .goToTab4, .goToTab5, .goToTab6, .goToTab7, .goToTab8, .goToLastTab, .duplicateTab, .togglePinTab, .toggleTopBarAddressView:
+        case .newTab, .closeTab, .undoCloseTab, .nextTab, .previousTab, .goToTab1, .goToTab2, .goToTab3, .goToTab4, .goToTab5, .goToTab6, .goToTab7, .goToTab8, .goToLastTab, .duplicateTab, .togglePinTab, .toggleTopBarAddressView, .openPeekAsTab:
             return .tabs
         case .nextSpace, .previousSpace, .goToSpace1, .goToSpace2, .goToSpace3, .goToSpace4, .goToSpace5, .goToSpace6, .goToSpace7, .goToSpace8, .goToSpace9:
             return .spaces
@@ -419,7 +421,8 @@ extension KeyboardShortcut {
             KeyboardShortcut(action: .organizeTabs, keyCombination: KeyCombination(key: "o", modifiers: [.command, .shift, .option])),
             KeyboardShortcut(action: .togglePinTab, keyCombination: KeyCombination(key: "d", modifiers: [.command])),
             KeyboardShortcut(action: .stopLoading, keyCombination: KeyCombination(key: ".", modifiers: [.command])),
-            KeyboardShortcut(action: .openAttention, keyCombination: KeyCombination(key: "a", modifiers: [.command, .option]))
+            KeyboardShortcut(action: .openAttention, keyCombination: KeyCombination(key: "a", modifiers: [.command, .option])),
+            KeyboardShortcut(action: .openPeekAsTab, keyCombination: KeyCombination(key: "o", modifiers: [.command]))
         ]
     }
 }
