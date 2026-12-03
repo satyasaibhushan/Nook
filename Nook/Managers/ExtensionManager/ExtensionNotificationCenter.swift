@@ -7,6 +7,7 @@
 //
 
 import Foundation
+import NookWeb
 @preconcurrency import UserNotifications
 
 @MainActor
@@ -81,10 +82,12 @@ final class ExtensionNotificationCenter: NSObject, ExtensionCompatNotificationCe
 
     // MARK: - UNUserNotificationCenterDelegate
 
-    /// An extension's notification shows while Nook is in front. Nook's own stay as they were without a delegate.
+    /// An extension's notification shows while Nook is in front, and so does a page's. Nook's own stay as they were without a delegate.
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                                             withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        let ours = notification.request.identifier.hasPrefix(ExtensionCompatNotifications.prefix + "\n")
+        let identifier = notification.request.identifier
+        let ours = identifier.hasPrefix(ExtensionCompatNotifications.prefix + "\n")
+            || identifier.hasPrefix(WebNotifications.identifierPrefix)
         completionHandler(ours ? [.banner, .list, .sound] : [])
     }
 
@@ -93,6 +96,7 @@ final class ExtensionNotificationCenter: NSObject, ExtensionCompatNotificationCe
         let identifier = response.notification.request.identifier, action = response.actionIdentifier
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
+                if action == UNNotificationDefaultActionIdentifier { WebNotifications.shared.clicked(identifier) }
                 let api = self.api(for: identifier)
                 switch action {
                 case UNNotificationDefaultActionIdentifier: api?.responded(to: identifier, .clicked)
