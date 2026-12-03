@@ -14,11 +14,12 @@ import NookWeb
 // MARK: - Rename State
 
 /// The row being renamed inline. Shared so a context menu can start a rename on its row.
+/// A space's title in the sidebar is such a row too, under the space's ID.
 @MainActor
 @Observable
-final class SidebarRenameState {
-    static let shared = SidebarRenameState()
-    var itemID: UUID?
+public final class SidebarRenameState {
+    public static let shared = SidebarRenameState()
+    public var itemID: UUID?
 }
 
 extension TabsController {

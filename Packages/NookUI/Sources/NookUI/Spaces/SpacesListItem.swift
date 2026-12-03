@@ -74,6 +74,9 @@ struct SpacesListItem: View {
         }
         .contextMenu {
             if !space.isAgent {
+                #if os(macOS)
+                Button("Rename Space", systemImage: "pencil", action: startRename)
+                #endif
                 Button("Change Icon or Emoji…", systemImage: "face.smiling") {
                     DispatchQueue.main.async { showsIconPicker = true }
                 }
@@ -90,6 +93,21 @@ struct SpacesListItem: View {
             .environment(\.tabActions, actions)
         }
     }
+
+    // MARK: - Rename
+
+    #if os(macOS)
+    /// The name is edited on the sidebar's space title, which shows the window's space only.
+    private func startRename() {
+        if windowState.spaceID != space.id {
+            withAnimation(NookDesign.Motion.standard) {
+                tabs.setSpace(space.id, in: windowState)
+            }
+        }
+        // A turn later: the menu has closed and the title's page is in the window, so its field can take focus.
+        DispatchQueue.main.async { SidebarRenameState.shared.itemID = space.id }
+    }
+    #endif
 
     // MARK: - Dot
 

@@ -341,8 +341,14 @@ struct SpacesSideBarView: View {
                 }
             }
 
-            if themeableSpace != nil {
+            if let space = themeableSpace {
                 Divider()
+
+                Button {
+                    SidebarRenameState.shared.itemID = space.id
+                } label: {
+                    Label("Rename Space", systemImage: "pencil")
+                }
 
                 Button {
                     showThemeEditor = true
@@ -411,6 +417,7 @@ struct SpacesSideBarView: View {
             // Between favorites and pinned tabs, as in Arc.
             SpaceSwitcherTitle(spaceID: space.id, onNewSpace: showSpaceCreationDialog)
                 .environment(tabs)
+                .environment(\.tabActions, browserManager)
                 .environment(windowState)
                 .padding(.horizontal, NookDesign.Spacing.sidebarInset)
                 .padding(.bottom, NookDesign.Spacing.sectionGap)
