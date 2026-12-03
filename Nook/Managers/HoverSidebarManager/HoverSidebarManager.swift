@@ -68,6 +68,7 @@ final class HoverSidebarManager: ObservableObject {
     func updateMonitoring(for state: BrowserWindowState) {
         let eligible = NSApp.isActive && state.isActive
             && !state.isSidebarVisible && !state.showsFullscreenPage
+            && browserManager?.peekManager.isShowing(in: state.id) != true
         guard eligible else { stop(); return }
         if Self.monitorOwner !== self {
             Self.monitorOwner?.stop()
@@ -117,12 +118,14 @@ final class HoverSidebarManager: ObservableObject {
 
     @MainActor
     private func handleMouseMovementOnMain() {
-        guard browserManager != nil,
+        guard let browserManager,
               let registry = windowRegistry,
               let activeState = registry.activeWindow else { return }
 
-        // Never show overlay while the real sidebar is visible, or over a fullscreen page
-        if activeState.isSidebarVisible || activeState.showsFullscreenPage {
+        // Never show overlay while the real sidebar is visible, over a fullscreen page, or under
+        // Peek: the edge hotspot still calls in here with the monitors stopped.
+        if activeState.isSidebarVisible || activeState.showsFullscreenPage
+            || browserManager.peekManager.isShowing(in: activeState.id) {
             if isOverlayVisible {
                 isOverlayVisible = false
             }

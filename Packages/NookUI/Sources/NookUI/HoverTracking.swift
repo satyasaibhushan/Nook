@@ -18,17 +18,20 @@ import AppKit
 
 struct HoverTrackingView: NSViewRepresentable {
     var always = false
+    var suspended = false
     let onHover: (Bool) -> Void
 
     func makeNSView(context: Context) -> HoverTrackingNSView {
         let view = HoverTrackingNSView()
         view.always = always
+        view.suspended = suspended
         view.onHover = onHover
         return view
     }
 
     func updateNSView(_ nsView: HoverTrackingNSView, context: Context) {
         nsView.onHover = onHover
+        nsView.suspended = suspended
     }
 }
 
@@ -36,6 +39,11 @@ final class HoverTrackingNSView: NSView {
     var onHover: ((Bool) -> Void)?
     /// Tracks in a window that is not key, and while another app is in front.
     var always = false
+    /// Set while a layer drawn over this view has the pointer. A tracking area fires whatever is
+    /// drawn above it, so the view reports no hover until the layer lifts.
+    var suspended = false {
+        didSet { if suspended != oldValue { resyncHover() } }
+    }
     private var trackingArea: NSTrackingArea?
     fileprivate var isHovered = false
 
@@ -71,7 +79,7 @@ final class HoverTrackingNSView: NSView {
 
     /// Derives hover from where the pointer actually is, for the cases no enter/exit arrives.
     fileprivate func resyncHover() {
-        guard let window, always || window.isKeyWindow else {
+        guard let window, !suspended, always || window.isKeyWindow else {
             setHover(false, deferred: true)
             return
         }
@@ -95,6 +103,7 @@ final class HoverTrackingNSView: NSView {
     }
 
     override func mouseEntered(with event: NSEvent) {
+        guard !suspended else { return }
         setHover(true)
     }
 
@@ -145,10 +154,11 @@ public enum HoverResync {
 struct HoverTrackingModifier: ViewModifier {
     var always = false
     let onHover: (Bool) -> Void
+    @Environment(\.nookHoverTrackingSuspended) private var suspended
 
     func body(content: Content) -> some View {
         content.background(
-            HoverTrackingView(always: always, onHover: onHover)
+            HoverTrackingView(always: always, suspended: suspended, onHover: onHover)
         )
     }
 }
@@ -172,6 +182,19 @@ private struct HoverTrackingModifier: ViewModifier {
 }
 
 #endif
+
+private struct HoverTrackingSuspendedKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+public extension EnvironmentValues {
+    /// True for views under a layer that covers them, such as Peek: `onHoverTracking` reports
+    /// no hover there.
+    var nookHoverTrackingSuspended: Bool {
+        get { self[HoverTrackingSuspendedKey.self] }
+        set { self[HoverTrackingSuspendedKey.self] = newValue }
+    }
+}
 
 extension View {
     /// Drop-in replacement for `.onHover` that uses `NSTrackingArea` instead of

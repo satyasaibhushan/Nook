@@ -30,6 +30,11 @@ struct WindowView: View {
     @StateObject private var hoverSidebarManager = HoverSidebarManager()
     @Environment(\.colorScheme) var colorScheme
 
+    /// Peek dims this window's chrome and page; neither reacts to the pointer until it closes.
+    private var isUnderPeek: Bool {
+        browserManager.peekManager.isShowing(in: windowState.id)
+    }
+
     var body: some View {
         ZStack {
             WindowBackground()
@@ -52,11 +57,13 @@ struct WindowView: View {
             }
             .environmentObject(browserManager)
             .environment(windowState)
+            .environment(\.nookHoverTrackingSuspended, isUnderPeek)
 
             // Hover-reveal Sidebar overlay (slides in over web content)
             SidebarHoverOverlayView()
                 .environmentObject(hoverSidebarManager)
                 .environment(windowState)
+                .environment(\.nookHoverTrackingSuspended, isUnderPeek)
 
             CommandPaletteView()
             DialogView()
@@ -191,6 +198,9 @@ struct WindowView: View {
             hoverSidebarManager.updateMonitoring(for: windowState)
         }
         .onChange(of: windowState.showsFullscreenPage) { _, _ in
+            hoverSidebarManager.updateMonitoring(for: windowState)
+        }
+        .onChange(of: isUnderPeek) { _, _ in
             hoverSidebarManager.updateMonitoring(for: windowState)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -341,7 +351,8 @@ struct WindowView: View {
                 .overlay(alignment: nookSettings.sidebarPosition == .left ? .trailing : .leading) {
                     // The expanded address panel extends across this edge. Suspend the
                     // native resize target so it cannot paint or steal clicks over the panel.
-                    if !windowState.isAddressEditing {
+                    // Peek covers it the same way.
+                    if !windowState.isAddressEditing, !isUnderPeek {
                         SidebarResizeView()
                             .frame(maxHeight: .infinity)
                             .environmentObject(browserManager)

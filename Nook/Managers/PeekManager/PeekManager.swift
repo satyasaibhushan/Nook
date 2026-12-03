@@ -27,6 +27,11 @@ final class PeekManager {
         self.browserManager = browserManager
     }
 
+    /// Whether Peek covers this window.
+    func isShowing(in windowID: UUID) -> Bool {
+        page != nil && windowId == windowID
+    }
+
     func presentExternalURL(_ url: URL, from source: PageSession?) {
         guard let browserManager else { return }
 
