@@ -29,18 +29,8 @@ public struct SpacesSettingsView: View {
 
     public var body: some View {
         Form {
-            Section {
-                ForEach(tabs.profiles) { profile in
-                    profileRow(profile)
-                    // A row of its own: beside the name it squeezed the field into a column.
-                    if tabs.profiles.count > 1 { ExtensionSetPicker(profile: profile.id) }
-                }
-            } header: {
-                Text("Profiles")
-            } footer: {
-                Text("A profile keeps its own logins, cookies and history. Spaces in the same profile share them. Synced profiles share their extensions and extension data, and a Separate profile has its own. Settings are shared by all profiles.")
-            }
-
+            // Spaces first: an unnamed profile shows its first space's name, and above the spaces
+            // its field was taken for the space's, which it never renames.
             Section {
                 // The Agent space keeps its look and borrows another space's data, so it has no row.
                 ForEach(spaces) { space in
@@ -54,6 +44,18 @@ public struct SpacesSettingsView: View {
 
             Section {
                 Button("New Space…", systemImage: "plus", action: showCreateDialog)
+            }
+
+            Section {
+                ForEach(tabs.profiles) { profile in
+                    profileRow(profile)
+                    // A row of its own: beside the name it squeezed the field into a column.
+                    if tabs.profiles.count > 1 { ExtensionSetPicker(profile: profile.id) }
+                }
+            } header: {
+                Text("Profiles")
+            } footer: {
+                Text("A profile keeps its own logins, cookies and history. Spaces in the same profile share them. Synced profiles share their extensions and extension data, and a Separate profile has its own. Settings are shared by all profiles.")
             }
         }
         .formStyle(.grouped)
