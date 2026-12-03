@@ -30,6 +30,7 @@ extension BrowserConfiguration {
         guard let pool = poolClass.perform(make, with: configuration)?.takeUnretainedValue() as? NSObject else { return }
 
         setPrimaryWebBrowserCacheModel(context: pool)
+        WebNotifications.shared.attach(to: pool)
         let warm = NSSelectorFromString("_warmInitialProcess")
         if pool.responds(to: warm) { pool.perform(warm) }
         // Through KVC because `processPool` is deprecated; WebKit still runs pages in the pool it is given.

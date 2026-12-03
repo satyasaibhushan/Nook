@@ -100,7 +100,7 @@ public final class NookSettingsService {
         }
     }
 
-    /// Stored per-site choices (camera, microphone, Auto-Play, sidebar video), keyed by `SitePermissionRecord.key(for:)`.
+    /// Stored per-site choices (camera, microphone, notifications, Auto-Play, sidebar video), keyed by `SitePermissionRecord.key(for:)`.
     public var sitePermissions: [String: SitePermissionRecord] = [:] {
         didSet {
             if let data = try? JSONEncoder().encode(sitePermissions) {
@@ -116,6 +116,12 @@ public final class NookSettingsService {
 
     public func setPermission(_ permission: SitePermission, to policy: SitePermissionPolicy, for host: String) {
         sitePermissions.update(host) { $0.policies[permission] = policy == .ask ? nil : policy }
+    }
+
+    public func notifications(for host: String) -> SitePermissionPolicy { sitePermissions.notifications(for: host) }
+
+    public func setNotifications(_ policy: SitePermissionPolicy, for host: String) {
+        sitePermissions.update(host) { $0.notifications = policy == .ask ? nil : policy }
     }
 
     public func autoplay(for host: String?) -> SiteAutoplay { sitePermissions.autoplay(for: host) }

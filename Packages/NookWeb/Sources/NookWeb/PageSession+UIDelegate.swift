@@ -363,4 +363,40 @@ extension PageSession: WKUIDelegate {
             decisionHandler(.prompt)
         }
     }
+
+    // MARK: - Notification Permission
+
+    /// WebKit has no public delegate for this. Without the method it answers no without asking
+    /// the person, and it keeps an answer only in the web process that asked, so the site sees
+    /// itself undecided again in the next one. The answer is stored per site instead, and
+    /// `WebNotifications` gives the stored answers to each new process.
+    @objc(_webView:requestNotificationPermissionForSecurityOrigin:decisionHandler:)
+    public func webView(
+        _ webView: WKWebView,
+        requestNotificationPermissionFor origin: WKSecurityOrigin,
+        decisionHandler: @escaping (Bool) -> Void
+    ) {
+        guard !isQuiet, let controller else { return decisionHandler(false) }
+        let host = origin.host
+        switch controller.settings.notifications(for: host) {
+        case .allow: return decisionHandler(true)
+        case .block: return decisionHandler(false)
+        case .ask: break
+        }
+        // No prompt for an agent page: nobody may be watching it. A page no window shows cannot
+        // be asked about either, and neither refusal is stored as the person's answer.
+        guard !isAgentPage, webView.window != nil, let alerts = controller.alerts else { return decisionHandler(false) }
+        alerts.presentQuestion(
+            "Allow \(host) to send notifications?",
+            detail: "You can change this in the site's settings.",
+            allowTitle: "Allow", denyTitle: "Don't Allow", over: webView
+        ) { allowed in
+            controller.settings.setNotifications(allowed ? .allow : .block, for: host)
+            #if os(macOS)
+            let port = origin.port == 0 ? "" : ":\(origin.port)"
+            WebNotifications.shared.update("\(origin.protocol)://\(host)\(port)", allowed: allowed)
+            #endif
+            decisionHandler(allowed)
+        }
+    }
 }

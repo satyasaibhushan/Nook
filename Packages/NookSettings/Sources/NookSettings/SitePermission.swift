@@ -11,9 +11,10 @@ import Foundation
 /// A capability a page can ask for and Nook can answer without prompting.
 ///
 /// Only camera and microphone are here. WebKit routes those through
-/// `requestMediaCaptureAuthorization`, so a stored answer can be applied. Geolocation and web
-/// notifications have no per-origin delegate on macOS, so there is nothing to store an answer
-/// for; those stay app-level and the menu says so rather than implying otherwise.
+/// `requestMediaCaptureAuthorization`, so a stored answer can be applied. Geolocation has no
+/// per-origin delegate on macOS, so there is nothing to store an answer for; it stays app-level
+/// and the menu says so rather than implying otherwise. A site's notification answer is
+/// `SitePermissionRecord.notifications`.
 public enum SitePermission: String, Codable, CaseIterable, Sendable {
     case camera
     case microphone
@@ -54,17 +55,21 @@ public enum SiteAutoplay: String, Codable, CaseIterable, Sendable {
 public struct SitePermissionRecord: Codable, Equatable, Sendable {
     public var host: String
     public var policies: [SitePermission: SitePermissionPolicy]
-    /// Nil is `.allowAll`. An older build ignores this and the next field, and drops them on save.
+    /// Nil is `.allowAll`. An older build ignores this and the fields after it, and drops them on save.
     public var autoplay: SiteAutoplay?
     /// Whether leaving a tab moves its playing video to the sidebar. Nil follows Settings.
     public var autoPictureInPicture: Bool?
+    /// Nil is `.ask`. Not in `policies`: a build that does not know the capability could not read the record.
+    public var notifications: SitePermissionPolicy?
 
     public init(host: String, policies: [SitePermission: SitePermissionPolicy] = [:]) {
         self.host = host
         self.policies = policies
     }
 
-    public var isEmpty: Bool { policies.isEmpty && autoplay == nil && autoPictureInPicture == nil }
+    public var isEmpty: Bool {
+        policies.isEmpty && autoplay == nil && autoPictureInPicture == nil && notifications == nil
+    }
 
     /// The canonical key for a host, so one site has one record.
     public static func key(for host: String) -> String {
@@ -81,6 +86,19 @@ extension Dictionary where Key == String, Value == SitePermissionRecord {
     /// The site's own choice, else `fallback`, the switch in Settings.
     public func autoPictureInPicture(for host: String?, fallback: Bool) -> Bool {
         host.flatMap { self[SitePermissionRecord.key(for: $0)]?.autoPictureInPicture } ?? fallback
+    }
+
+    public func notifications(for host: String?) -> SitePermissionPolicy {
+        host.flatMap { self[SitePermissionRecord.key(for: $0)]?.notifications } ?? .ask
+    }
+
+    /// The origins whose pages start with notifications allowed, as WebKit writes an origin. A
+    /// record is kept without `www.`, so both spellings of the host are listed.
+    /// ponytail: https on the default port only; a page on another port asks again in each new
+    /// web process and gets the stored answer without a prompt.
+    public var notificationOrigins: [String] {
+        filter { $0.value.notifications == .allow }.keys.sorted()
+            .flatMap { ["https://\($0)", "https://www.\($0)"] }
     }
 
     /// Changes one site's record, and drops it once it holds nothing so the store does not grow forever.

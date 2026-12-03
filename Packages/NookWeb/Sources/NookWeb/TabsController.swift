@@ -185,6 +185,9 @@ public final class TabsController {
                 self?.scheduleHousekeeping()
             }
         }
+        #if os(macOS)
+        WebNotifications.shared.use { [settings] in settings.sitePermissions.notificationOrigins }
+        #endif
     }
 
     private func scheduleHousekeeping() {

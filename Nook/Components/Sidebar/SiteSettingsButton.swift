@@ -74,6 +74,7 @@ private struct SiteSettingsPopover: View {
     @State private var coveringRule: String?
     @State private var camera = SitePermissionPolicy.ask
     @State private var microphone = SitePermissionPolicy.ask
+    @State private var notifications = SitePermissionPolicy.ask
     @State private var autoplay = SiteAutoplay.allowAll
     @State private var keepsVideo = false
 
@@ -114,6 +115,14 @@ private struct SiteSettingsPopover: View {
             policyPicker("Camera", .camera, $camera)
             policyPicker("Microphone", .microphone, $microphone)
 
+            Picker("Notifications", selection: Binding(get: { notifications }, set: {
+                notifications = $0
+                nookSettings.setNotifications($0, for: host)
+            })) {
+                ForEach(SitePermissionPolicy.allCases, id: \.self) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.menu)
+
             Picker("Auto-Play", selection: Binding(get: { autoplay }, set: {
                 autoplay = $0
                 nookSettings.setAutoplay($0, for: host)
@@ -138,6 +147,7 @@ private struct SiteSettingsPopover: View {
             coveringRule = AllowlistRule.covering(host, in: nookSettings.adBlockerWhitelist)
             camera = nookSettings.permission(.camera, for: host)
             microphone = nookSettings.permission(.microphone, for: host)
+            notifications = nookSettings.notifications(for: host)
             autoplay = nookSettings.autoplay(for: host)
             keepsVideo = nookSettings.autoPictureInPicture(for: host)
         }

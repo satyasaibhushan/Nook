@@ -76,9 +76,9 @@ struct MoreMenuView: View {
                     }
                 }
 
-                // Nook-wide, not per site: WebKit exposes no per-origin delegate for either on
-                // macOS, so these open the System Settings pane that actually governs them
-                // rather than implying this site can be changed here.
+                // Nook-wide, not per site: these open the System Settings pane that governs
+                // whether Nook may notify or locate at all. A site's own notification answer is
+                // in its site settings; WebKit exposes no per-origin delegate for location on macOS.
                 MoreMenuItem(
                     icon: "bell.fill",
                     iconColor: .red,
