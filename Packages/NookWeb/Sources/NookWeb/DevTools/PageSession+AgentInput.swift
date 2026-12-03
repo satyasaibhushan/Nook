@@ -146,6 +146,20 @@ extension PageSession {
     }
 }
 
+extension WKWebView {
+    /// Whether the view may take its window's keyboard focus when its page focuses something.
+    /// WebKit makes the view first responder itself then, a moment after the page asked and
+    /// whatever `acceptsFirstResponder` says, so a field an agent fills, or one a page focuses
+    /// as it loads, would take the typing of the person whose window hides the page. A WebKit
+    /// without the switch is left as it is.
+    public func setPageMayTakeKeyboardFocus(_ may: Bool) {
+        let selector = NSSelectorFromString("_setShouldSuppressFirstResponderChanges:")
+        guard responds(to: selector) else { return }
+        typealias Setter = @convention(c) (AnyObject, Selector, Bool) -> Void
+        unsafeBitCast(method(for: selector), to: Setter.self)(self, selector, !may)
+    }
+}
+
 @MainActor
 private final class AgentClickReceipt: NSObject, WKScriptMessageHandler {
     enum Target { case expected, unexpected(String) }

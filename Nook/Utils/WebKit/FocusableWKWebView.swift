@@ -184,6 +184,8 @@ final class FocusableWKWebView: WKWebView, SessionWebView {
 
     override func viewDidMoveToSuperview() {
         super.viewDidMoveToSuperview()
+        // Refusing first responder is not enough for a hidden page: WebKit takes it for the view.
+        setPageMayTakeKeyboardFocus(acceptsFirstResponder)
         guard let superview else { return }
         let cropped = superview is SidebarPiPCropView
         // A cropped page would get the pointer at the wrong place: AppKit maps it without the

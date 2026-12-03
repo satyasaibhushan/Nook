@@ -281,6 +281,41 @@ struct AgentWorkspaceTests {
         #expect(field.currentEditor() === editor)
     }
 
+    @Test func hiddenPageFocusingAFieldLeavesThePersonsFocusAndStillTakesTheAgentsText() async throws {
+        let fixture = Workspace()
+        defer { fixture.cleanUp() }
+        let (page, view, window) = try await clickPage(in: fixture)
+        defer { window.contentView = nil }
+        let content = NSView(frame: view.frame)
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 200, height: 24))
+        content.addSubview(view)
+        content.addSubview(field)
+        window.contentView = content
+        _ = try await view.evaluateJavaScript("""
+            document.body.innerHTML = '<input id="first" style="position:absolute;top:100px;left:100px">'
+              + '<input id="second" style="position:absolute;top:200px;left:100px">';
+            """)
+        // What the switch is for: without it the page's own focus takes the window's.
+        #expect(window.makeFirstResponder(field))
+        _ = try await view.evaluateJavaScript("document.querySelector('#first').focus(); 1")
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(window.firstResponder === view)
+
+        view.setPageMayTakeKeyboardFocus(false)
+        #expect(window.makeFirstResponder(field))
+        let editor = try #require(field.currentEditor())
+        _ = try await view.evaluateJavaScript("document.querySelector('#second').focus(); 1")
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(window.firstResponder === editor)
+
+        #expect(try await page.agentClick(["selector": "#first"], force: false).hasPrefix("Clicked"))
+        try page.agentInsertText("typed")
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(window.firstResponder === editor)
+        #expect(field.currentEditor() === editor)
+        #expect(try await view.evaluateJavaScript("document.querySelector('#first').value") as? String == "typed")
+    }
+
     @Test func clickFocusesAMenuSelectWithoutOpeningItsMenu() async throws {
         let fixture = Workspace()
         defer { fixture.cleanUp() }
