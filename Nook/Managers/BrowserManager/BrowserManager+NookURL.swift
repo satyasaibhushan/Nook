@@ -12,14 +12,22 @@ import OSLog
 private let nookURLLog = Logger(subsystem: "com.gstudios.nook", category: "NookURL")
 
 extension BrowserManager {
+    /// Shows an Agent space tab an agent handed to the person. False when no such tab is open.
+    @discardableResult
+    func showAgentTab(_ id: UUID) -> Bool {
+        guard let window = openBrowserWindow(), !window.isIncognito, tabs.showAgentTab(id, in: window) else {
+            nookURLLog.info("Ignored agent-tab link: no such Agent space tab")
+            return false
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        return true
+    }
+
     /// Runs a nook:// link from another app. Dropped unless Settings > Links allows it, except an
     /// agent's hand-off link: it only shows a tab, and naming one takes that tab's random id.
     func handleNookURL(_ link: URL) {
-        if case .agentTab(let id)? = NookURLCommand.parse(link)?.action {
-            guard let window = openBrowserWindow(), !window.isIncognito, tabs.showAgentTab(id, in: window) else {
-                nookURLLog.info("Ignored nook:// agent-tab: no such Agent space tab")
-                return
-            }
+        if let id = NookURLCommand.agentTabID(link) {
+            _ = showAgentTab(id)
             return
         }
         guard nookSettings?.allowNookURLs == true else {

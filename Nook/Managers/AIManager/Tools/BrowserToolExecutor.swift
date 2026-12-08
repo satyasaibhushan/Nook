@@ -526,7 +526,7 @@ class BrowserToolExecutor {
             if let agent {
                 if let name = controller.agentTabName(itemID, of: agent) { entry["tab"] = name }
                 // For the person: opens this tab in their window.
-                entry["link"] = TabsController.agentTabLink(itemID)
+                entry["link"] = TabsController.agentTabLink(itemID, port: DevMCPServer.port.rawValue)
                 if let reason = controller.agentHandoffs(of: agent)[itemID] { entry["handedOff"] = reason }
             }
             tabList.append(entry)

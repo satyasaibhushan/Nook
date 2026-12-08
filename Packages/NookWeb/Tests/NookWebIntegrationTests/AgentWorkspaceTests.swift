@@ -216,8 +216,8 @@ struct AgentWorkspaceTests {
 
         tabs.setAgentHandoff(id, of: caller, reason: "Sign in")
         #expect(tabs.agentHandoffs(of: caller) == [id: "Sign in"])
-        let link = try #require(URL(string: TabsController.agentTabLink(id)))
-        #expect(NookURLCommand.parse(link)?.action == .agentTab(id))
+        let link = try #require(URL(string: TabsController.agentTabLink(id, port: 47823)))
+        #expect(NookURLCommand.agentTabID(link) == id)
         #expect(tabs.showAgentTab(id, in: window))
         #expect(window.spaceID == tabs.agentSpaceID)
         #expect(window.selectedItemID == id)

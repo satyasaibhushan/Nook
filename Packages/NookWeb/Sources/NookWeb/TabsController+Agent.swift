@@ -214,9 +214,11 @@ extension TabsController {
         caller.handoffs[itemID] = reason
     }
 
-    /// A link that shows `itemID` in a window, for an agent to give the person.
-    public static func agentTabLink(_ itemID: UUID) -> String {
-        "nook://agent-tab?id=\(itemID.uuidString)"
+    /// A link that shows `itemID` in a window, for an agent to give the person. It is served by
+    /// the MCP server on `port` rather than nook://, which chat apps strip from Markdown links;
+    /// Nook also catches it when another app opens it in the default browser.
+    public static func agentTabLink(_ itemID: UUID, port: UInt16) -> String {
+        "http://127.0.0.1:\(port)/agent-tab?id=\(itemID.uuidString)"
     }
 
     /// Copies the cookies of `caller`'s logins space into its store again, keeping its tabs open,

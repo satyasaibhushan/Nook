@@ -302,7 +302,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
             return
         }
         Task { @MainActor in
-            if url.scheme?.lowercased() == "nook" {
+            if url.scheme?.lowercased() == "nook" || NookURLCommand.agentTabID(url) != nil {
                 manager.handleNookURL(url)
             } else {
                 manager.presentExternalURL(url)

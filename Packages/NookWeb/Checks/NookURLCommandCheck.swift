@@ -92,6 +92,14 @@ struct NookURLCommandCheck {
         precondition(parse("nook://select?id=\(lower)")?.action == .select(id))
         precondition(parse("nook://agent-tab?id=\(id.uuidString)")?.action == .agentTab(id))
         for suffix in ["", "?id=", "?id=bad"] { precondition(parse("nook://agent-tab\(suffix)") == nil) }
+        let agentTabID = { NookURLCommand.agentTabID(URL(string: $0)!) }
+        precondition(agentTabID("nook://agent-tab?id=\(id.uuidString)") == id)
+        precondition(agentTabID("http://127.0.0.1:47823/agent-tab?id=\(id.uuidString)") == id)
+        precondition(agentTabID("http://localhost:47900/agent-tab?id=\(id.uuidString)") == id)
+        for other in ["https://127.0.0.1:47823/agent-tab?id=\(id.uuidString)", "http://example.com/agent-tab?id=\(id.uuidString)",
+                      "http://127.0.0.1:47823/mcp?id=\(id.uuidString)", "http://127.0.0.1:47823/agent-tab?id=bad"] {
+            precondition(agentTabID(other) == nil)
+        }
         let move = parse("nook://move?id=\(lower)&folder=\(folder.uuidString.lowercased())")
         precondition(move?.action == .move(id, to: .folder(folder)) && move?.space == nil && move?.ignored == [])
         precondition(parse("nook://move?id=\(lower)&space=\(space)")?.action == .move(id, to: .space(space)))

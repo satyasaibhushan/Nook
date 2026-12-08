@@ -126,6 +126,11 @@ final class DevMCPServer {
             if let data { buffer.append(data) }
             if let request = HTTPRequest(buffer) {
                 Task { @MainActor in
+                    if request.method == "GET", let link = URL(string: "http://127.0.0.1\(request.path)"),
+                       let id = NookURLCommand.agentTabID(link) {
+                        self.sendAgentTabPage(conn, shown: self.browserManager?.showAgentTab(id) == true)
+                        return
+                    }
                     if request.method == "GET", self.rejection(request) == nil, let session = request.headers["mcp-session-id"] {
                         self.openStream(conn, session: session)
                         return
@@ -149,6 +154,18 @@ final class DevMCPServer {
         if body != nil { head += "Content-Type: application/json\r\n" }
         var out = Data((head + "\r\n").utf8)
         if let body { out.append(body) }
+        conn.send(content: out, completion: .contentProcessed { _ in conn.cancel() })
+    }
+
+    /// The page a hand-off link's click lands on, in whatever opened it (a chat app's preview).
+    /// No token: the tab's random id is what lets it through, and showing a tab is all it does.
+    private nonisolated func sendAgentTabPage(_ conn: NWConnection, shown: Bool) {
+        let message = shown ? "Opened the tab in Nook. You can close this page." : "That tab is no longer open in Nook."
+        let html = "<!doctype html><meta charset=utf-8><title>Nook</title><body style=\"font:15px -apple-system,sans-serif;padding:24px\">\(message)</body>"
+        let body = Data(html.utf8)
+        let head = "HTTP/1.1 \(shown ? 200 : 404) \(shown ? "OK" : "Not Found")\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\n\r\n"
+        var out = Data(head.utf8)
+        out.append(body)
         conn.send(content: out, completion: .contentProcessed { _ in conn.cancel() })
     }
 
@@ -417,7 +434,7 @@ final class DevMCPServer {
         ),
         AIToolDefinition(
             name: "handoff",
-            description: "Hand a tab to the person when only they can go on: a sign-in, a captcha, a two-factor prompt, a payment or a choice. Returns a nook:// link that opens the tab in their Nook window; show it to them as the Markdown link given, with reason. The tab stays open, with its cookies, even if this connection drops, until release: true or the person closes it. Continue in the same tab once they say they are done.",
+            description: "Hand a tab to the person when only they can go on: a sign-in, a captcha, a two-factor prompt, a payment or a choice. Returns a link that opens the tab in their Nook window; show it to them as the Markdown link given, with reason. The tab stays open, with its cookies, even if this connection drops, until release: true or the person closes it. Continue in the same tab once they say they are done.",
             parameters: ["type": "object", "properties": [
                 "reason": ["type": "string", "description": "What the person should do in the tab, in a sentence."],
                 "release": ["type": "boolean", "description": "Take the tab back: idle closing applies to it again."]
@@ -926,7 +943,7 @@ final class DevMCPServer {
                     return text("Pass reason: what the person should do in the tab.", error: true)
                 }
                 bm.tabs.setAgentHandoff(id, of: caller, reason: reason)
-                let link = TabsController.agentTabLink(id)
+                let link = TabsController.agentTabLink(id, port: Self.port.rawValue)
                 let host = (bm.tabs.session(for: id)?.url ?? bm.tabs.item(id)?.url)?.host ?? "the tab"
                 return text("""
                     Handed \(which) to the person. Show them this, as is:

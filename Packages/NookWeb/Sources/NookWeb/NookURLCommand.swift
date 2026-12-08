@@ -50,6 +50,25 @@ public struct NookURLCommand: Equatable, Sendable {
 
     private static let maxLength = 8192
 
+    /// The tab an agent's hand-off link names: nook://agent-tab?id=, or the same path on the
+    /// loopback MCP server, http://127.0.0.1:<port>/agent-tab?id=. The http form exists because
+    /// chat apps render only http(s) links as clickable.
+    public static func agentTabID(_ link: URL) -> UUID? {
+        switch link.scheme?.lowercased() {
+        case "nook":
+            guard case .agentTab(let id)? = parse(link)?.action else { return nil }
+            return id
+        case "http":
+            guard ["127.0.0.1", "localhost"].contains(link.host?.lowercased() ?? ""), link.path == "/agent-tab",
+                  let id = URLComponents(url: link, resolvingAgainstBaseURL: false)?.queryItems?
+                      .first(where: { $0.name == "id" })?.value.flatMap(UUID.init(uuidString:))
+            else { return nil }
+            return id
+        default:
+            return nil
+        }
+    }
+
     public static func parse(_ link: URL) -> NookURLCommand? {
         guard link.scheme?.lowercased() == "nook",
               let parts = URLComponents(url: link, resolvingAgainstBaseURL: false)
