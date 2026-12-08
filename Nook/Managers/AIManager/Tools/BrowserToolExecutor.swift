@@ -523,7 +523,12 @@ class BrowserToolExecutor {
                 "url": (controller.session(for: itemID)?.url ?? controller.item(itemID)?.url)?.absoluteString ?? "",
                 "isActive": itemID == (agent != nil ? agent.flatMap(controller.agentCurrentTab(of:)) : windowState.selectedItemID)
             ]
-            if let name = agent.flatMap({ controller.agentTabName(itemID, of: $0) }) { entry["tab"] = name }
+            if let agent {
+                if let name = controller.agentTabName(itemID, of: agent) { entry["tab"] = name }
+                // For the person: opens this tab in their window.
+                entry["link"] = TabsController.agentTabLink(itemID)
+                if let reason = controller.agentHandoffs(of: agent)[itemID] { entry["handedOff"] = reason }
+            }
             tabList.append(entry)
         }
 

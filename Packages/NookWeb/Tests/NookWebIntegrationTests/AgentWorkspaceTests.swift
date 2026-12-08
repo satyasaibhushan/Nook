@@ -154,6 +154,113 @@ struct AgentWorkspaceTests {
         }
     }
 
+    @Test func droppedConnectionKeepsItsTabsForTheNextConnectionThatNamesTheWorkspace() async throws {
+        let fixture = Workspace()
+        defer { fixture.cleanUp() }
+        let tabs = fixture.tabs
+        let caller = try tabs.startAgentCaller(id: "old", name: "Agent", logins: nil, workspace: "jobs")
+        let worker = try #require(await tabs.openAgentTab(blank, for: caller, name: "worker"))
+        let store = caller.profile.dataStore
+        await store.httpCookieStore.setCookie(cookie("session", "kept"))
+
+        tabs.detachAgentCaller("old")
+        #expect(caller.isDetached)
+        #expect(tabs.detachedAgentCallers.map(\.workspaceName) == ["jobs"])
+        // Another agent starting must not sweep the detached folder as an orphan.
+        let other = try tabs.startAgentCaller(id: "other", name: "Other", logins: nil)
+        _ = try #require(await tabs.openAgentTab(blank, for: other))
+        #expect(tabs.item(caller.folderID) != nil)
+
+        #expect(throws: AgentCallerError.self) {
+            _ = try tabs.adoptAgentCaller(workspace: "Other · No logins", session: "thief") { _ in true }
+        }
+        let adopted = try #require(try tabs.adoptAgentCaller(workspace: "JOBS", session: "new") { _ in true })
+        #expect(adopted === caller)
+        #expect(tabs.agentCallers["new"] === caller && tabs.agentCallers["old"] == nil)
+        #expect(!caller.isDetached)
+        #expect(tabs.agentTab(named: "worker", of: caller) == worker)
+        #expect(caller.profile.dataStore === store)
+        #expect(await values(store.httpCookieStore)["session"] == "kept")
+    }
+
+    @Test func droppedConnectionWithoutTabsEndsAndAnEmptiedDetachedWorkspaceEnds() async throws {
+        let fixture = Workspace()
+        defer { fixture.cleanUp() }
+        let tabs = fixture.tabs
+        let empty = try tabs.startAgentCaller(id: "empty", name: "Empty", logins: nil)
+        tabs.detachAgentCaller("empty")
+        #expect(tabs.agentCallers["empty"] == nil)
+        #expect(tabs.item(empty.folderID) == nil)
+
+        let caller = try tabs.startAgentCaller(id: "old", name: "Agent", logins: nil, workspace: "jobs")
+        _ = try #require(await tabs.openAgentTab(blank, for: caller))
+        tabs.detachAgentCaller("old")
+        tabs.closeAgentTabs(of: caller)
+        _ = try tabs.startAgentCaller(id: "next", name: "Next", logins: nil)
+        #expect(tabs.agentCallers["old"] == nil)
+        #expect(tabs.item(caller.folderID) == nil)
+    }
+
+    @Test func handedOffTabOpensFromItsLinkInTheAgentSpace() async throws {
+        let fixture = Workspace()
+        defer { fixture.cleanUp() }
+        let tabs = fixture.tabs
+        let window = BrowserWindowState()
+        tabs.attach(window: window)
+        tabs.windowRegistry.register(window)
+        tabs.windowRegistry.setActive(window)
+        let personal = window.spaceID
+        let caller = try tabs.startAgentCaller(id: "test", name: "Test", logins: nil)
+        let id = try #require(await tabs.openAgentTab(blank, for: caller, name: "login"))
+        #expect(window.spaceID == personal)
+
+        tabs.setAgentHandoff(id, of: caller, reason: "Sign in")
+        #expect(tabs.agentHandoffs(of: caller) == [id: "Sign in"])
+        let link = try #require(URL(string: TabsController.agentTabLink(id)))
+        #expect(NookURLCommand.parse(link)?.action == .agentTab(id))
+        #expect(tabs.showAgentTab(id, in: window))
+        #expect(window.spaceID == tabs.agentSpaceID)
+        #expect(window.selectedItemID == id)
+        #expect(!tabs.showAgentTab(caller.folderID, in: window))
+
+        tabs.close([id])
+        #expect(tabs.agentHandoffs(of: caller).isEmpty)
+    }
+
+    @Test func workspaceStopsOpeningTabsAtItsLimit() async throws {
+        let fixture = Workspace()
+        defer { fixture.cleanUp() }
+        let tabs = fixture.tabs
+        let caller = try tabs.startAgentCaller(id: "test", name: "Test", logins: nil)
+        for n in 0..<TabsController.agentTabLimit {
+            _ = try #require(await tabs.openAgentTab(blank, for: caller, name: "t\(n)"))
+        }
+        await #expect(throws: AgentCallerError.self) {
+            _ = try await tabs.openAgentTab(blank, for: caller, name: "one more")
+        }
+    }
+
+    @Test func refreshLoginsCopiesNewSourceCookiesWithoutClosingTabs() async throws {
+        let fixture = Workspace()
+        defer { fixture.cleanUp() }
+        let tabs = fixture.tabs
+        let space = try #require(tabs.tree.orderedSpaces.first)
+        let source = try #require(tabs.profile(forSpace: space.id))
+        defer { fixture.removeSourceStore() }
+        let caller = try tabs.startAgentCaller(id: "test", name: "Test", logins: space.name)
+        let id = try #require(await tabs.openAgentTab(blank, for: caller))
+        let store = caller.profile.dataStore
+        await source.dataStore.httpCookieStore.setCookie(cookie("session", "signed-in"))
+        await source.dataStore.httpCookieStore.setCookie(HTTPCookie(properties: [
+            .name: "other", .value: "x", .domain: "other.test", .path: "/"])!)
+
+        #expect(try await tabs.refreshAgentLogins(caller, domain: "workspace.example") == 1)
+        #expect(caller.profile.dataStore === store)
+        #expect(tabs.agentTabs(of: caller) == [id])
+        let copied = await values(store.httpCookieStore)
+        #expect(copied["session"] == "signed-in" && copied["other"] == nil)
+    }
+
     @Test func clickPreflightExplainsObstructionsAndForceClicksTheCoveredTarget() async throws {
         let fixture = Workspace()
         defer { fixture.cleanUp() }

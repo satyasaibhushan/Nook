@@ -94,7 +94,8 @@ extension BrowserManager {
     }
 
     /// Takes `caller`'s pages out of the host once it has made no call for `agentIdleDelay`, and
-    /// closes its tabs `agentCloseDelay` later unless a window shows the Agent space.
+    /// closes its tabs `agentCloseDelay` later unless a window shows the Agent space or a tab is
+    /// handed to the person. A detached caller ends with its tabs.
     private func scheduleAgentIdle(_ caller: AgentCaller) {
         caller.idleTask?.cancel()
         caller.idleTask = Task { @MainActor [weak self, weak caller] in
@@ -111,9 +112,10 @@ extension BrowserManager {
             }
             try? await Task.sleep(for: Self.agentCloseDelay)
             if Task.isCancelled { return }
-            guard caller.callsInFlight == 0,
+            guard caller.callsInFlight == 0, self.tabs.agentHandoffs(of: caller).isEmpty,
                   !self.tabs.regularWindows.contains(where: { $0.spaceID == self.tabs.agentSpaceID }) else { return }
             self.tabs.closeAgentTabs(of: caller)
+            if caller.isDetached { self.tabs.endAgentCaller(caller.id) }
         }
     }
 }

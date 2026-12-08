@@ -12,8 +12,16 @@ import OSLog
 private let nookURLLog = Logger(subsystem: "com.gstudios.nook", category: "NookURL")
 
 extension BrowserManager {
-    /// Runs a nook:// link from another app. Dropped unless Settings > Links allows it.
+    /// Runs a nook:// link from another app. Dropped unless Settings > Links allows it, except an
+    /// agent's hand-off link: it only shows a tab, and naming one takes that tab's random id.
     func handleNookURL(_ link: URL) {
+        if case .agentTab(let id)? = NookURLCommand.parse(link)?.action {
+            guard let window = openBrowserWindow(), !window.isIncognito, tabs.showAgentTab(id, in: window) else {
+                nookURLLog.info("Ignored nook:// agent-tab: no such Agent space tab")
+                return
+            }
+            return
+        }
         guard nookSettings?.allowNookURLs == true else {
             nookURLLog.info("Dropped nook:// link: not allowed in Settings")
             return
@@ -38,6 +46,8 @@ extension BrowserManager {
             return
         case .attention(let section):
             openAttention(section: section)
+            return
+        case .agentTab:
             return
         case .open, .search, .switchSpace:
             break
@@ -112,7 +122,7 @@ extension BrowserManager {
             guard let template = nookSettings?.resolvedSearchEngineTemplate,
                   let url = NookURLCommand.searchURL(for: query, template: template) else { return }
             openFromLauncher(url, reuse: false, space: spaceID, explicit: command.space != nil, in: window)
-        case .recording, .focus, .report, .attention, .close, .pin, .unpin, .reload, .move, .select, .reopen, .folder, .rename, .favorite, .unfavorite:
+        case .recording, .focus, .report, .attention, .close, .pin, .unpin, .reload, .move, .select, .reopen, .folder, .rename, .favorite, .unfavorite, .agentTab:
             break
         }
     }
@@ -191,7 +201,7 @@ extension BrowserManager {
             }
             guard let window = openBrowserWindow(), !window.isIncognito else { return }
             tabs.select(id, in: window)
-        case .recording, .focus, .report, .attention, .open, .search, .switchSpace, .reopen, .folder:
+        case .recording, .focus, .report, .attention, .open, .search, .switchSpace, .reopen, .folder, .agentTab:
             break
         }
     }

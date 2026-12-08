@@ -90,6 +90,8 @@ struct NookURLCommandCheck {
         precondition(parse("nook://UNPIN?id=\(lower)")?.action == .unpin(id))
         precondition(parse("nook://reload?id=%20\(lower)%20")?.action == .reload(id))
         precondition(parse("nook://select?id=\(lower)")?.action == .select(id))
+        precondition(parse("nook://agent-tab?id=\(id.uuidString)")?.action == .agentTab(id))
+        for suffix in ["", "?id=", "?id=bad"] { precondition(parse("nook://agent-tab\(suffix)") == nil) }
         let move = parse("nook://move?id=\(lower)&folder=\(folder.uuidString.lowercased())")
         precondition(move?.action == .move(id, to: .folder(folder)) && move?.space == nil && move?.ignored == [])
         precondition(parse("nook://move?id=\(lower)&space=\(space)")?.action == .move(id, to: .space(space)))

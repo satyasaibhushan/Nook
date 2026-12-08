@@ -37,6 +37,8 @@ public struct NookURLCommand: Equatable, Sendable {
         case favorite(UUID)
         case unfavorite(UUID)
         case select(UUID)
+        /// Shows an Agent space tab: the link an agent gives the person when it hands them a tab.
+        case agentTab(UUID)
     }
 
     public var action: Action
@@ -129,6 +131,9 @@ public struct NookURLCommand: Equatable, Sendable {
                 parent = id
             }
             action = .folder(name: name, space: spaceID, parent: parent)
+        case "agent-tab":
+            guard let id = take("id").flatMap(UUID.init(uuidString:)) else { return nil }
+            action = .agentTab(id)
         case "close", "pin", "unpin", "reload", "move", "select", "reopen", "rename", "favorite", "unfavorite":
             guard let id = take("id").flatMap(UUID.init(uuidString:)) else { return nil }
             switch host {

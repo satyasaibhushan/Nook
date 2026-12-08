@@ -19,10 +19,13 @@ import NookTabsCore
 @MainActor
 @Observable
 public final class AgentCaller {
-    /// The MCP session id.
-    public let id: String
-    /// The client name with the logins it borrowed, shown as its folder's title.
+    /// The MCP session id. A detached caller takes the id of the session that reattaches it.
+    public internal(set) var id: String
+    /// The workspace name the agent passed, or the client name, with the logins it borrowed,
+    /// shown as its folder's title.
     public let label: String
+    /// The `workspace` name the agent passed, if any.
+    public let workspace: String?
     /// The name of the space whose cookies seed new browsing sessions, or nil for none.
     public let logins: String?
     let loginSpaceID: UUID?
@@ -41,10 +44,19 @@ public final class AgentCaller {
     /// Agent space renders them at its own size.
     @ObservationIgnored public var viewport: CGSize?
     @ObservationIgnored public var idleTask: Task<Void, Never>?
+    /// Set once its connection dropped with tabs open: it keeps its folder, store and tab names
+    /// until a new connection reattaches it by workspace name or its tabs close.
+    public internal(set) var isDetached = false
+    /// Tabs handed to the person, with why. Idle closing leaves a caller with one alone.
+    @ObservationIgnored public internal(set) var handoffs: [UUID: String] = [:]
 
-    init(id: String, label: String, logins: String?, loginSpaceID: UUID?, folderID: UUID, profile: Profile) {
+    /// The name a new connection passes as `workspace` to reattach it.
+    public var workspaceName: String { workspace ?? label }
+
+    init(id: String, label: String, workspace: String?, logins: String?, loginSpaceID: UUID?, folderID: UUID, profile: Profile) {
         self.id = id
         self.label = label
+        self.workspace = workspace
         self.logins = logins
         self.loginSpaceID = loginSpaceID
         self.folderID = folderID
@@ -57,9 +69,18 @@ public enum AgentCallerError: LocalizedError {
     case unknownLogins(String, available: [String])
     case workspaceClosed
     case tabNameInUse(String)
+    case workspaceInUse(String)
+    case tooManyTabs(limit: Int, scope: String)
+    case noLogins
 
     public var errorDescription: String? {
         switch self {
+        case .workspaceInUse(let name):
+            return "Workspace \(name) belongs to another live connection. Pick another workspace name."
+        case .tooManyTabs(let limit, let scope):
+            return "\(scope) already has \(limit) tabs open, the limit. Close finished ones with closeTabs, or reuse one with navigateToURL and its tab name."
+        case .noLogins:
+            return "This workspace has no logins to refresh. Close its tabs (closeTabs all: true) and open one with logins set to a space."
         case .noSpace: return "No space to make the Agent space next to"
         case .workspaceClosed: return "The agent workspace closed before the tab could open. Retry the request."
         case .tabNameInUse(let name): return "A tab named \(name) is already open."
@@ -97,9 +118,14 @@ extension TabsController {
         tree.orderedSpaces.filter { !$0.isAgent }.map(\.name)
     }
 
+    /// Most tabs one caller may open itself, and the whole Agent space. Each is a live page with
+    /// its own WebContent process, and past these agents mostly leak tabs rather than use them.
+    public static let agentTabLimit = 10
+    public static let agentSpaceTabLimit = 30
+
     /// Starts a caller's folder. A named space seeds the store when its first tab opens.
     /// Agent space tabs no live caller owns are left from an earlier run and close.
-    public func startAgentCaller(id: String, name: String, logins: String?) throws -> AgentCaller {
+    public func startAgentCaller(id: String, name: String, logins: String?, workspace: String? = nil) throws -> AgentCaller {
         if let existing = agentCallers[id] { return existing }
         let source: SpaceRecord?
         if let logins {
@@ -110,16 +136,17 @@ extension TabsController {
             source = nil
         }
         guard let agent = ensureAgentSpace() else { throw AgentCallerError.noSpace }
+        endEmptyDetachedAgentCallers()
         closeOrphanedAgentTabs(in: agent)
 
-        let label = uniqueAgentLabel("\(name) · \(source?.name ?? "No logins")")
+        let label = uniqueAgentLabel("\(workspace ?? name) · \(source?.name ?? "No logins")")
         let lastFolder = tree.children(of: .tabs(spaceID: agent)).last?.id
         let folderID = UUID()
         guard perform(.main, "agentCaller", undoable: false, {
             try $0.createFolder(id: folderID, title: label, in: .tabs(spaceID: agent), after: lastFolder)
         }) != nil else { throw AgentCallerError.noSpace }
         openFolder(folderID)
-        let caller = AgentCaller(id: id, label: label, logins: source?.name, loginSpaceID: source?.id,
+        let caller = AgentCaller(id: id, label: label, workspace: workspace, logins: source?.name, loginSpaceID: source?.id,
                                  folderID: folderID, profile: agentProfile(label: label))
         agentCallers[id] = caller
         return caller
@@ -131,6 +158,95 @@ extension TabsController {
         caller.idleTask?.cancel()
         remove(caller.folderID, promotingChildren: false, archiving: nil)
         caller.profile.destroyEphemeralDataStore()
+    }
+
+    /// Called when caller `id`'s connection is gone. With tabs open it detaches, keeping its folder,
+    /// store and tab names for a connection that passes its workspace name; otherwise it ends.
+    /// A client closes an idle connection after a couple of minutes, mid-task for the agent.
+    public func detachAgentCaller(_ id: String) {
+        guard let caller = agentCallers[id] else { return }
+        guard tree.item(caller.folderID) != nil, !agentTabs(of: caller).isEmpty else {
+            endAgentCaller(id)
+            return
+        }
+        caller.isDetached = true
+    }
+
+    /// The caller whose workspace is `name`, moved to `session` when it is detached or its
+    /// connection is gone (`isLive` false). Nil when there is none.
+    public func adoptAgentCaller(workspace name: String, session: String, isLive: (String) -> Bool) throws -> AgentCaller? {
+        guard let caller = agentCallers.values.first(where: { $0.workspaceName.caseInsensitiveCompare(name) == .orderedSame })
+        else { return nil }
+        if caller.id == session { return caller }
+        guard caller.isDetached || !isLive(caller.id) else { throw AgentCallerError.workspaceInUse(caller.workspaceName) }
+        guard tree.item(caller.folderID) != nil else {
+            endAgentCaller(caller.id)
+            return nil
+        }
+        agentCallers.removeValue(forKey: caller.id)
+        caller.id = session
+        caller.isDetached = false
+        agentCallers[session] = caller
+        return caller
+    }
+
+    /// Detached callers, for an agent that lost its workspace name.
+    public var detachedAgentCallers: [AgentCaller] {
+        agentCallers.values.filter(\.isDetached).sorted { $0.label < $1.label }
+    }
+
+    /// Ends detached callers whose tabs all closed: no connection is left to use them.
+    public func endEmptyDetachedAgentCallers() {
+        for caller in agentCallers.values where caller.isDetached {
+            if tree.item(caller.folderID) == nil || agentTabs(of: caller).isEmpty { endAgentCaller(caller.id) }
+        }
+    }
+
+    /// `caller`'s tabs handed to the person and still open, with why.
+    public func agentHandoffs(of caller: AgentCaller) -> [UUID: String] {
+        let open = Set(agentTabs(of: caller))
+        caller.handoffs = caller.handoffs.filter { open.contains($0.key) }
+        return caller.handoffs
+    }
+
+    /// Hands `itemID` to the person, or takes it back with a nil `reason`.
+    public func setAgentHandoff(_ itemID: UUID, of caller: AgentCaller, reason: String?) {
+        caller.handoffs[itemID] = reason
+    }
+
+    /// A link that shows `itemID` in a window, for an agent to give the person.
+    public static func agentTabLink(_ itemID: UUID) -> String {
+        "nook://agent-tab?id=\(itemID.uuidString)"
+    }
+
+    /// Copies the cookies of `caller`'s logins space into its store again, keeping its tabs open,
+    /// so a sign-in the person made in that space reaches the agent. `domain` limits the copy to
+    /// cookies for that host and its subdomains. Returns how many were copied.
+    public func refreshAgentLogins(_ caller: AgentCaller, domain: String?) async throws -> Int {
+        guard let sourceID = caller.loginSpaceID, let logins = caller.logins else { throw AgentCallerError.noLogins }
+        guard let source = profile(forSpace: sourceID) else {
+            throw AgentCallerError.unknownLogins(logins, available: agentLoginChoices)
+        }
+        let host = domain?.trimmingCharacters(in: CharacterSet(charactersIn: ". ")).lowercased()
+        let store = caller.profile.dataStore.httpCookieStore
+        var copied = 0
+        for cookie in await source.dataStore.httpCookieStore.allCookies() {
+            if let host, !host.isEmpty {
+                let cookieDomain = cookie.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+                guard cookieDomain == host || cookieDomain.hasSuffix("." + host) || host.hasSuffix("." + cookieDomain) else { continue }
+            }
+            await store.setCookie(cookie)
+            copied += 1
+        }
+        return copied
+    }
+
+    /// Shows `itemID`, an Agent space tab, in `window`: the hand-off link's target.
+    public func showAgentTab(_ itemID: UUID, in window: BrowserWindowState) -> Bool {
+        guard let agent = agentSpaceID, tree.spaceID(of: itemID) == agent, tree.item(itemID)?.isFolder == false else { return false }
+        if window.spaceID != agent { setSpace(agent, in: window) }
+        select(itemID, in: window)
+        return true
     }
 
     /// Closes `caller`'s tabs and keeps its folder and logins for its next call.
@@ -194,6 +310,12 @@ extension TabsController {
         }
         if let name, agentTab(named: name, of: caller) != nil {
             throw AgentCallerError.tabNameInUse(name)
+        }
+        if agentTabs(of: caller).count >= Self.agentTabLimit {
+            throw AgentCallerError.tooManyTabs(limit: Self.agentTabLimit, scope: "This workspace")
+        }
+        if agentCallers.values.reduce(0, { $0 + agentTabs(of: $1).count }) >= Self.agentSpaceTabLimit {
+            throw AgentCallerError.tooManyTabs(limit: Self.agentSpaceTabLimit, scope: "The Agent space")
         }
         let last = tree.children(of: .folder(itemID: caller.folderID)).last?.id
         let id = UUID()
