@@ -282,7 +282,11 @@ enum DevPickerScript {
           const exp = el.getAttribute('aria-expanded'); if (exp) s.push(exp === 'true' ? 'expanded' : 'collapsed');
           if (el.getAttribute('aria-selected') === 'true') s.push('selected');
           if (role === 'heading') s.push('level ' + (el.getAttribute('aria-level') || el.tagName.slice(1)));
-          if ((role === 'textbox' || role === 'searchbox' || role === 'combobox') && el.value) s.push('value "' + String(el.value).slice(0, 60) + '"');
+          // A filled password, card or one-time code stays out of the outline and the agent's transcript.
+          if ((role === 'textbox' || role === 'searchbox' || role === 'combobox') && el.value) {
+            const secret = el.type === 'password' || /cc-|password|one-time-code/.test(el.getAttribute('autocomplete') || '');
+            s.push(secret ? 'value hidden' : 'value "' + String(el.value).slice(0, 60) + '"');
+          }
           if (role === 'link' && el.getAttribute('href')) s.push('href ' + el.getAttribute('href').slice(0, 80));
           return s.length ? ' [' + s.join(', ') + ']' : '';
         }
