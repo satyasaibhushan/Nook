@@ -300,14 +300,20 @@ enum DevPickerScript {
       let lastRef = 0;
       function ref(el) {
         let r = refOf.get(el);
-        if (!r) { r = 'e' + (++lastRef) + '-' + documentID; refOf.set(el, r); byRef.set(r, new WeakRef(el)); }
+        if (!r) {
+          r = 'e' + (++lastRef) + '-' + documentID;
+          refOf.set(el, r);
+          const form = el.localName === 'button' && el.form;
+          byRef.set(r, { element: new WeakRef(el), form: form ? new WeakRef(form) : null });
+        }
         return r;
       }
       function resolve(r) {
-        const el = byRef.get(r)?.deref();
+        const el = byRef.get(r)?.element.deref();
         if (!el) byRef.delete(r);
         return el && reachable(el) ? el : null;
       }
+      function formForRef(r) { return byRef.get(r)?.form?.deref(); }
       function snapshot(selector, maxDepth, maxNodes) {
         const root = selector ? matches(selector).next().value : document.body;
         if (!root) return null;
@@ -376,7 +382,7 @@ enum DevPickerScript {
         if (omitted) lines.push('- … cut at maxNodes or maxDepth; raise them or pick a narrower selector');
         return lines.join('\\n');
       }
-      window.__nookDevPicker = { start, stop, flash, snapshot, ref, resolve, reachable, matches, frameElement, frameDocument, parentFrame, composedChildren, boundaryHelp, roleOf, nameOf, sensitive };
+      window.__nookDevPicker = { start, stop, flash, snapshot, ref, resolve, formForRef, reachable, matches, frameElement, frameDocument, parentFrame, composedChildren, boundaryHelp, roleOf, nameOf, sensitive };
     })();
     """
 }

@@ -349,6 +349,45 @@ struct AgentWorkspaceTests {
         #expect(try await view.evaluateJavaScript("window.overlayClicked === true") as? Bool == true)
     }
 
+    @Test func staleButtonReportsOnlyCurrentChoicesInTheOriginalForm() async throws {
+        let fixture = Workspace()
+        defer { fixture.cleanUp() }
+        let (page, view, window) = try await clickPage(in: fixture)
+        defer { window.contentView = nil }
+        let result = try #require(await page.agentScript("""
+            document.body.innerHTML = '<form><button>Old</button></form><button>Unrelated</button>';
+            const form = document.querySelector('form');
+            const old = __nookDevPicker.ref(form.querySelector('button'));
+            form.innerHTML = '<input value="private"><button hidden>Hidden</button><button disabled>Disabled</button>' +
+                '<button>Review</button><button>Review</button>';
+            return {old, refs: [...form.querySelectorAll('button')].slice(-2).map(__nookDevPicker.ref)};
+            """) as? [String: Any])
+        let old = try #require(result["old"] as? String)
+        let refs = try #require(result["refs"] as? [String])
+        try #require(refs.count == 2)
+        _ = try await view.evaluateJavaScript("window.clicks = 0; document.onclick = () => window.clicks++; void 0;")
+        let error = await #expect(throws: AgentInputError.self) {
+            try await page.agentClick(["ref": old], force: false)
+        }
+        let message = try #require(error?.localizedDescription)
+        for ref in refs { #expect(message.contains("Review") && message.contains("[ref=\(ref)]")) }
+        for excluded in ["private", "Hidden", "Disabled", "Unrelated"] { #expect(!message.contains(excluded)) }
+        #expect(try await view.evaluateJavaScript("window.clicks") as? Int == 0)
+
+        _ = try await view.evaluateJavaScript("""
+            document.querySelector('form').innerHTML = '<button>One</button>'.repeat(4); void 0;
+            """)
+        let crowded = await #expect(throws: AgentInputError.self) {
+            try await page.agentClick(["ref": refs[0]], force: true)
+        }
+        #expect(crowded?.localizedDescription.contains("Take a new snapshot") == true)
+        _ = try await view.evaluateJavaScript("document.querySelector('form').remove()")
+        let removed = await #expect(throws: AgentInputError.self) {
+            try await page.agentClick(["ref": refs[1]], force: false)
+        }
+        #expect(removed?.localizedDescription.contains("Take a new snapshot") == true)
+    }
+
     @Test func agentUsesStableRefsAcrossNestedFramesAndOpenShadows() async throws {
         let fixture = Workspace()
         defer { fixture.cleanUp() }

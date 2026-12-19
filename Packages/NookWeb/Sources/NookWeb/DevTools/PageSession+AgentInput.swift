@@ -208,11 +208,27 @@ enum AgentInputScript {
         }
         return false;
       }
+      // A replaced button can leave its form intact. Show the current choices without
+      // guessing which one replaced it or returning any of the form's field values.
+      function formButtons(form, doc) {
+        if (!form || !P.reachable(form) || !within(form, doc)) return '';
+        const choices = [];
+        for (const button of form.querySelectorAll('button')) {
+          if (button.form !== form || button.matches(':disabled, [aria-disabled="true"]') ||
+              button.closest('[hidden], [aria-hidden="true"], [inert]') || !visible(button)) continue;
+          if (choices.length === 3) return '';
+          choices.push(describe(button));
+        }
+        return choices.length ? ' Current buttons in the same form: ' + choices.join(', ') + '.' : '';
+      }
       function find(spec, doc = document) {
         if (spec.ref) {
+          const form = spec.clickable && P.formForRef(spec.ref);
           const el = P.resolve(spec.ref);
           if (!el || !within(el, doc)) {
-            throw new Error('No element with ref ' + spec.ref + ' in this document scope. Take a new snapshot.');
+            const choices = !el && form && formButtons(form, doc);
+            throw new Error('No element with ref ' + spec.ref + ' in this document scope.' +
+              (choices || ' Take a new snapshot.'));
           }
           return el;
         }
