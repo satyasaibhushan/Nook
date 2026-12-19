@@ -136,9 +136,13 @@ struct AgentWorkspaceTests {
         await sourceCookies.deleteCookie(cookie("removed", "first"))
         await firstCookies.setCookie(cookie("session", "agent"))
         await firstCookies.setCookie(cookie("agent-only", "agent"))
-        _ = try #require(await tabs.openAgentTab(blank, for: caller, name: "second"))
+        let sameWorkspaceID = try #require(await tabs.openAgentTab(blank, for: caller, name: "second"))
+        let sameWorkspaceView = try #require(tabs.session(for: sameWorkspaceID)?.webView)
         #expect(caller.profile.dataStore === firstStore)
-        #expect(await values(firstCookies)["session"] == "agent")
+        #expect(sameWorkspaceView.configuration.websiteDataStore === firstStore)
+        #expect(await values(sameWorkspaceView.configuration.websiteDataStore.httpCookieStore) == [
+            "session": "agent", "removed": "first", "agent-only": "agent",
+        ])
         #expect(await values(sourceCookies) == ["session": "second"])
 
         tabs.closeAgentTabs(of: caller)
@@ -294,6 +298,138 @@ struct AgentWorkspaceTests {
             }
             #expect(disabled?.localizedDescription.contains("is disabled") == true)
         }
+    }
+
+    @Test func coveredAriaHiddenControlSuggestsTheVisibleControlsRefFirst() async throws {
+        let fixture = Workspace()
+        defer { fixture.cleanUp() }
+        let (page, view, window) = try await clickPage(in: fixture)
+        defer { window.contentView = nil }
+        _ = try await view.evaluateJavaScript("""
+            document.body.innerHTML =
+              '<input id="submit" type="submit" value="Continue" aria-hidden="true" style="position:absolute;top:40px;left:40px;width:100px;height:40px">' +
+              '<div id="overlay" role="button" aria-label="Continue" style="position:absolute;top:40px;left:40px;width:100px;height:40px;z-index:1;display:grid;place-items:center">' +
+              '<span>Continue</span></div>';
+            document.querySelector('#overlay').onclick = () => { window.overlayClicked = true; };
+            void 0;
+            """)
+        let ref = try #require(await page.agentScript("return __nookDevPicker.ref(document.querySelector('#overlay'))") as? String)
+        let error = await #expect(throws: AgentInputError.self) {
+            try await page.agentClick(["selector": "#submit"], force: false)
+        }
+        let message = try #require(error?.localizedDescription)
+        let retry = try #require(message.range(of: "Retry with ref: \(ref)"))
+        let force = try #require(message.range(of: "force: true"))
+        #expect(retry.lowerBound < force.lowerBound)
+        #expect(try await view.evaluateJavaScript("window.overlayClicked === true") as? Bool == false)
+        #expect(try await page.agentClick(["ref": ref], force: false).hasPrefix("Clicked button \"Continue\""))
+        #expect(try await view.evaluateJavaScript("window.overlayClicked === true") as? Bool == true)
+    }
+
+    @Test(arguments: [true, false])
+    func fileInputInSameOriginIframeReceivesFilesAndEvents(useChooser: Bool) async throws {
+        let fixture = Workspace()
+        defer { fixture.cleanUp() }
+        let (page, view, window) = try await clickPage(in: fixture)
+        defer { window.contentView = nil }
+        try FileManager.default.createDirectory(at: fixture.directory, withIntermediateDirectories: true)
+        let file = fixture.directory.appendingPathComponent("upload.txt")
+        let payload = Data("hello".utf8)
+        try payload.write(to: file)
+        _ = try await view.callAsyncJavaScript("""
+            document.body.innerHTML = '<input id="upload" type="file">';
+            const frame = document.createElement('iframe');
+            frame.id = 'upload-frame';
+            frame.srcdoc = '<label for="upload">Frame attachment</label><input id="upload" type="file" hidden multiple>';
+            await new Promise(resolve => {
+              frame.onload = resolve;
+              document.body.append(frame);
+            });
+            const input = frame.contentDocument.querySelector('input');
+            window.uploadEvents = [];
+            for (const type of ['input', 'change']) {
+              input.addEventListener(type, event => window.uploadEvents.push(event.type));
+            }
+            """, arguments: [:], in: nil, contentWorld: .page)
+
+        let target = try #require(await page.agentScript("""
+            return __nookAgent.fileInput({ selector: 'label' }, '#upload-frame')
+            """) as? [String: Any])
+        let ref = try #require(target["ref"] as? String)
+        #expect(target["multiple"] as? Bool == true)
+        #expect((target["element"] as? String)?.contains("Frame attachment") == true)
+
+        if useChooser {
+            page.agentFileChooser = { _ in [file] }
+            defer { page.agentFileChooser = nil }
+            _ = try await page.agentScript("__nookAgent.clickFileInput(ref)", arguments: ["ref": ref])
+            let deadline = ContinuousClock.now + .seconds(2)
+            while ContinuousClock.now < deadline {
+                let attached = try await page.agentScript("return __nookAgent.attachedFiles()") as? [String: Any]
+                if attached?["changed"] as? Bool == true { break }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+        } else {
+            _ = try await page.agentScript("__nookAgent.setFiles(ref, files)", arguments: [
+                "ref": ref,
+                "files": [["name": "upload.txt", "type": "text/plain", "base64": payload.base64EncodedString(), "modified": 0]],
+            ])
+        }
+        let attached = try #require(await page.agentScript("return __nookAgent.attachedFiles()") as? [String: Any])
+        #expect(attached["changed"] as? Bool == true)
+        #expect((attached["files"] as? [[String: Any]])?.first?["name"] as? String == "upload.txt")
+        #expect(try await view.evaluateJavaScript("window.uploadEvents") as? [String] == ["input", "change"])
+        #expect(try await view.evaluateJavaScript("document.querySelector('#upload').files.length") as? Int == 0)
+    }
+
+    @Test func fileInputRejectsAnIframeWithAnOpaqueOrigin() async throws {
+        let fixture = Workspace()
+        defer { fixture.cleanUp() }
+        let (page, view, window) = try await clickPage(in: fixture)
+        defer { window.contentView = nil }
+        _ = try await view.callAsyncJavaScript("""
+            const frame = document.createElement('iframe');
+            frame.id = 'sandboxed';
+            frame.setAttribute('sandbox', '');
+            frame.srcdoc = '<input type="file">';
+            await new Promise(resolve => {
+              frame.onload = resolve;
+              document.body.append(frame);
+            });
+            """, arguments: [:], in: nil, contentWorld: .page)
+
+        let error = await #expect(throws: AgentInputError.self) {
+            try await page.agentScript("return __nookAgent.fileInput({ selector: 'input' }, '#sandboxed')")
+        }
+        #expect(error?.localizedDescription.contains("Pick a same-origin iframe") == true)
+    }
+
+    @Test func passwordValuesStayOutOfSnapshotsAndTheirDiffs() async throws {
+        let fixture = Workspace()
+        defer { fixture.cleanUp() }
+        let (page, view, window) = try await clickPage(in: fixture)
+        defer { window.contentView = nil }
+        let snapshot = "return __nookDevPicker.snapshot('', 12, 300)"
+        _ = try await view.evaluateJavaScript("""
+            document.body.innerHTML = '<input id="password" type="password"><input id="ordinary">';
+            document.querySelector('#password').value = 'old-secret';
+            document.querySelector('#ordinary').value = 'old-visible';
+            void 0;
+            """)
+        let before = try #require(await page.agentScript(snapshot) as? String)
+        _ = try await view.evaluateJavaScript("""
+            document.querySelector('#password').value = 'new-secret';
+            document.querySelector('#ordinary').value = 'new-visible';
+            void 0;
+            """)
+        let after = try #require(await page.agentScript(snapshot) as? String)
+        #expect(before.contains("value hidden"))
+        #expect(after.contains("value hidden"))
+        #expect(!before.contains("old-secret"))
+        #expect(!after.contains("new-secret"))
+        let diff = DevHandoff.snapshotDiff(old: before, new: after)
+        #expect(diff.contains("old-visible") && diff.contains("new-visible"))
+        #expect(!diff.contains("old-secret") && !diff.contains("new-secret"))
     }
 
     @Test(arguments: [true, false])

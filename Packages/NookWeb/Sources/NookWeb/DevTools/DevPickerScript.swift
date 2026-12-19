@@ -112,13 +112,15 @@ enum DevPickerScript {
         return IMPLICIT[tag] || '';
       }
       function nameOf(el) {
+        const doc = el.ownerDocument;
         const by = el.getAttribute('aria-labelledby');
-        const labelled = by && by.split(/\\s+/).map(id => document.getElementById(id)).filter(Boolean)
+        const labelled = by && by.split(/\\s+/).map(id => doc.getElementById(id)).filter(Boolean)
           .map(n => n.textContent).join(' ');
-        const forLabel = (el.id && document.querySelector('label[for="' + CSS.escape(el.id) + '"]')) ||
+        const forLabel = (el.id && doc.querySelector('label[for="' + CSS.escape(el.id) + '"]')) ||
           (el.matches('input, select, textarea') && el.closest('label'));
+        const buttonValue = el.matches('input[type=submit], input[type=button], input[type=reset]') ? el.value : '';
         const name = el.getAttribute('aria-label') || labelled || el.getAttribute('alt') || el.getAttribute('title') ||
-          (forLabel && forLabel.textContent) || el.getAttribute('placeholder') || el.textContent || '';
+          (forLabel && forLabel.textContent) || buttonValue || el.getAttribute('placeholder') || el.textContent || '';
         return name.replace(/\\s+/g, ' ').trim().slice(0, 200);
       }
 

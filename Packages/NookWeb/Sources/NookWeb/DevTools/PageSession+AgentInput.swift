@@ -67,6 +67,9 @@ extension PageSession {
             throw AgentInputError.page("\(element) is hidden. Pass force: true to click it from script.")
         }
         if let cover = spot["covered"] as? String {
+            if let recovery = spot["recoveryRef"] as? String {
+                throw AgentInputError.page("\(element) is aria-hidden and covered by \(cover) at its centre. Retry with ref: \(recovery) to click the visible control with the same name. Use force: true only to click the hidden control from script.")
+            }
             throw AgentInputError.page("\(element) is covered by \(cover) at its centre. Clear the obstruction or pass force: true to click it from script.")
         }
         if spot["outside"] as? Bool == true {
@@ -197,23 +200,26 @@ enum AgentInputScript {
       const CLICKABLE = 'a, button, input[type="submit"], input[type="button"], input[type="checkbox"], input[type="radio"], [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="checkbox"], [onclick], summary, label';
       function visible(el) {
         const r = el.getBoundingClientRect();
-        return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden';
+        return r.width > 0 && r.height > 0 && el.ownerDocument.defaultView.getComputedStyle(el).visibility !== 'hidden';
       }
-      function find(spec) {
+      function find(spec, doc = document) {
         if (spec.ref) {
           const el = P.resolve(spec.ref);
-          if (!el) throw new Error('No element with ref ' + spec.ref + ' on this page. Take a new snapshot.');
+          if (!el || el.ownerDocument !== doc) {
+            const where = doc === document ? 'on this page. Take a new snapshot.' : 'in the selected iframe.';
+            throw new Error('No element with ref ' + spec.ref + ' ' + where);
+          }
           return el;
         }
         if (spec.selector) {
-          const el = document.querySelector(spec.selector);
+          const el = doc.querySelector(spec.selector);
           if (!el) throw new Error('Nothing matches ' + spec.selector);
           return el;
         }
         if (spec.text) {
           const query = spec.text.trim().toLowerCase();
           let best = null, bestLength = Infinity;
-          for (const el of document.querySelectorAll(spec.clickable ? CLICKABLE : '*')) {
+          for (const el of doc.querySelectorAll(spec.clickable ? CLICKABLE : '*')) {
             if (!visible(el)) continue;
             const label = (P.nameOf(el) || el.textContent || '').trim();
             const lower = label.toLowerCase();
@@ -262,7 +268,17 @@ enum AgentInputScript {
         out.y = r.top + r.height / 2;
         const hit = document.elementFromPoint(out.x, out.y);
         if (!hit) out.outside = true;
-        else if (!matchesClickTarget(el, hit)) out.covered = describe(hit);
+        else if (!matchesClickTarget(el, hit)) {
+          const control = hit.closest(CLICKABLE);
+          const name = P.nameOf(el);
+          if (el.closest('[aria-hidden="true"]') && name && control && visible(control) &&
+              !control.closest('[aria-hidden="true"]') && P.nameOf(control) === name) {
+            out.covered = describe(control);
+            out.recoveryRef = P.ref(control);
+          } else {
+            out.covered = describe(hit);
+          }
+        }
         else if (handler && opensMenu(hit)) {
           hit.focus();
           out.menu = describe(hit);
@@ -335,28 +351,45 @@ enum AgentInputScript {
       // the files are read as the event passes.
       const listed = input => [...input.files].map(f => ({ name: f.name, size: f.size, type: f.type }));
       let upload = null;
-      function fileInput(spec) {
-        const el = find(spec);
-        const isFile = e => e instanceof HTMLInputElement && e.type === 'file';
+      function fileInput(spec, frameSelector) {
+        upload = null;
+        const frame = frameSelector ? document.querySelector(frameSelector) : null;
+        if (frameSelector && !frame?.matches('iframe')) throw new Error('No iframe matches ' + frameSelector);
+        const doc = frame ? frame.contentDocument : document;
+        if (!doc) throw new Error('The iframe is not accessible from this page. Pick a same-origin iframe.');
+        const el = find(spec, doc);
+        const isFile = e => e?.matches('input[type=file]');
         // The input, its label (or text inside the label), or an element around exactly one input.
         const labelled = el.closest('label')?.control, inside = el.querySelectorAll('input[type=file]');
         const input = isFile(el) ? el : isFile(labelled) ? labelled : inside.length === 1 ? inside[0] : null;
         if (!input) return { element: describe(el) };
         if (input.disabled) throw new Error(describe(input) + ' is disabled.');
-        const watch = upload = { input, changed: false, files: [], before: JSON.stringify(listed(input)) };
+        const watch = upload = { input, frame, changed: false, files: [], before: JSON.stringify(listed(input)) };
         input.addEventListener('change', () => { watch.changed = true; watch.files = listed(input); }, { capture: true, once: true });
         return { element: describe(input), ref: P.ref(input), multiple: input.multiple };
       }
+      function uploadTarget(ref) {
+        const el = P.resolve(ref);
+        if (el && el === upload?.input && (!upload.frame ||
+            (upload.frame.isConnected && upload.frame.contentDocument === el.ownerDocument))) return el;
+        throw new Error('The file input left the page.');
+      }
+      function clickFileInput(ref) {
+        uploadTarget(ref);
+        scriptClick(ref);
+      }
       function attachedFiles() {
         if (!upload) return null;
+        if (!upload.changed && upload.frame && (!upload.frame.isConnected ||
+            upload.frame.contentDocument !== upload.input.ownerDocument)) return null;
         const files = upload.changed ? upload.files : listed(upload.input);
         // Picking the files an input already holds changes nothing, so WebKit sends no event.
         return { changed: upload.changed, files, same: !upload.changed && JSON.stringify(files) === upload.before };
       }
       // When the input opened no chooser: set its files as a drop does, with the events a pick fires.
       function setFiles(ref, files) {
-        const el = P.resolve(ref);
-        if (!el) throw new Error('The file input left the page');
+        const el = uploadTarget(ref);
+        const { DataTransfer, File, HTMLInputElement, Event } = el.ownerDocument.defaultView;
         const data = new DataTransfer();
         for (const f of files) {
           const bytes = Uint8Array.from(atob(f.base64), c => c.charCodeAt(0));
@@ -453,7 +486,7 @@ enum AgentInputScript {
       }
 
       window.__nookAgent = { find, describe, locate, scriptClick, focusField, fieldValue, setValue, selectOption,
-        fileInput, attachedFiles, setFiles, keyDown, keyUp, probe };
+        fileInput, clickFileInput, attachedFiles, setFiles, keyDown, keyUp, probe };
     })();
     """
 }

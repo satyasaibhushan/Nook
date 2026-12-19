@@ -33,11 +33,12 @@ extension DevMCPServer {
         ),
         AIToolDefinition(
             name: "uploadFile",
-            description: "Attach local files to a file input. paths lists their absolute paths; ref, selector or text names the <input type=\"file\"> (a hidden one works), its label, or an element holding just that input. The file chooser the input opens is answered with the files, so the page gets the files and the input and change events a person's pick gives it. When the page makes its input only on a click (an Upload button), name that control and pass click: true: it is clicked and the chooser it opens takes the files. Answers with the files attached and what followed, as clickElement does.",
+            description: "Attach local files to a file input. paths lists their absolute paths; ref, selector or text names the <input type=\"file\"> (a hidden one works), its label, or an element holding just that input. Use frame to look up an input inside a same-origin iframe. The file chooser the input opens is answered with the files, so the page gets the files and the input and change events a person's pick gives it. When the top-level page makes its input only on a click (an Upload button), name that control and pass click: true: it is clicked and the chooser it opens takes the files. Answers with the files attached and what followed, as clickElement does.",
             parameters: ["type": "object", "properties": [
                 "paths": ["type": "array", "items": ["type": "string"],
                           "description": "Absolute paths of the files; more than one only for an input that takes several."],
                 "ref": ["type": "string"], "selector": ["type": "string"], "text": ["type": "string"],
+                "frame": ["type": "string", "description": "CSS selector of a same-origin iframe in the top-level page. Use with a file input, label or container."],
                 "click": ["type": "boolean", "description": "The element is not the input but the control that opens the file chooser: click it."],
                 "force": ["type": "boolean", "description": "With click: click from script even when the control is hidden or covered."],
                 "dialogs": dialogsProperty,
@@ -158,6 +159,11 @@ extension DevMCPServer {
     private func upload(_ session: PageSession, spec: [String: String], _ args: [String: Any]) async throws -> String {
         let files = try DevMCPFiles.uploads(args["paths"])
         guard !spec.isEmpty else { throw ActionError("Pass ref, selector or text.") }
+        let frame = args["frame"] as? String ?? ""
+        let clickControl = args["click"] as? Bool == true
+        if clickControl && !frame.isEmpty {
+            throw ActionError("With frame, name the file input, its label or its container and omit click: true.")
+        }
         // The next chooser the page opens takes the files, as many as its input accepts.
         var taken: [URL]?
         session.agentFileChooser = { multiple in
@@ -172,7 +178,7 @@ extension DevMCPServer {
             return taken != nil
         }
 
-        if args["click"] as? Bool == true {
+        if clickControl {
             let clicked = try await click(session, spec: spec, force: args["force"] as? Bool == true)
             guard try await chooserAnswered(within: 5), let taken else {
                 throw ActionError("\(clicked) No file chooser opened within 5s, so nothing was attached.")
@@ -182,7 +188,7 @@ extension DevMCPServer {
                 + (left > 0 ? "; it takes one file, so \(left) were left out." : ".")
         }
 
-        guard let target = try await session.agentScript("return __nookAgent.fileInput(spec)", arguments: ["spec": spec]) as? [String: Any],
+        guard let target = try await session.agentScript("return __nookAgent.fileInput(spec, frame)", arguments: ["spec": spec, "frame": frame]) as? [String: Any],
               let element = target["element"] as? String else {
             throw ActionError("Could not find the element.")
         }
@@ -192,7 +198,7 @@ extension DevMCPServer {
         if files.count > 1, target["multiple"] as? Bool != true {
             throw ActionError("\(element) takes one file; \(files.count) were passed.")
         }
-        _ = try await session.agentScript("__nookAgent.scriptClick(ref)", arguments: ["ref": ref])
+        _ = try await session.agentScript("__nookAgent.clickFileInput(ref)", arguments: ["ref": ref])
         var how = ""
         if try await !chooserAnswered(within: 2) {
             // The page kept the click from opening a chooser: hand the input the bytes instead.
