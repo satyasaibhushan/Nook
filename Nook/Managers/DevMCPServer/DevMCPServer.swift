@@ -398,7 +398,7 @@ final class DevMCPServer {
         ),
         AIToolDefinition(
             name: "set_blocking",
-            description: "Turn ad blocking on or off for the selected tab's host (edits the persisted allowlist) and reload.",
+            description: "Pass enabled: false to pause blocking for this tab on its current host until it leaves the host or closes. Pass true to restore normal settings. Changes reload only this tab and never edit the allowlist.",
             parameters: ["type": "object", "properties": ["enabled": ["type": "boolean"]], "required": ["enabled"]]
         ),
         AIToolDefinition(
@@ -891,15 +891,20 @@ final class DevMCPServer {
                 if let s = session {
                     status["blockingApplied"] = cb.shouldApplyBlocking(to: s)
                     status["oauthFlow"] = s.isOAuthFlow
-                    status["temporarilyDisabled"] = cb.isTemporarilyDisabled(tabId: s.itemID)
+                    status["temporarilyDisabled"] = cb.isTemporarilyDisabled(tabId: s.itemID) || cb.hasTabException(for: s)
                 }
                 return text(json(status))
 
             case "set_blocking":
-                guard let host = webView?.url?.host else { return text("Selected tab has no host", error: true) }
-                let enabled = args["enabled"] as? Bool ?? true
-                bm.contentBlockerManager.allowDomain(host, allowed: !enabled)
-                return text("Blocking \(enabled ? "on" : "off") for \(host); reloading. Call wait_for_load next.")
+                guard let session, let host = webView?.url?.host else { return text("Selected tab has no host", error: true) }
+                guard let enabled = args["enabled"] as? Bool else { return text("Pass enabled: true or false.", error: true) }
+                let cb = bm.contentBlockerManager
+                let pause = !enabled
+                if cb.hasTabException(for: session) == pause {
+                    return text(enabled ? "This tab already follows normal settings." : "Blocking already paused in this tab.")
+                }
+                cb.setTabException(for: session, active: pause)
+                return text("\(enabled ? "Restored normal settings" : "Paused blocking") for \(host) in this tab. Reloading. Call wait_for_load next.")
 
             case "check_urls":
                 let engine = bm.contentBlockerManager.advancedRulesEngine.engine

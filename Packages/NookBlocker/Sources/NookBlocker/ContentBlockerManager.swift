@@ -60,6 +60,9 @@ public final class ContentBlockerManager: NSObject {
     // MARK: - Exceptions
 
     private var temporarilyDisabledTabs: [UUID: Date] = [:]
+    // A form can stay open for human input. Expire its exception on departure instead of
+    // reloading an unfinished form when a timer fires.
+    private let tabExceptions = NSMapTable<WKWebView, NSString>.weakToStrongObjects()
     private var allowedDomains: Set<String> = []
     /// Hosts a page continued to past the blocked-page card. Dropped when that page navigates to
     /// another host, so a redirector opens and its destination is blocked as usual.
@@ -90,6 +93,22 @@ public final class ContentBlockerManager: NSObject {
         }
     }
 
+    public func setTabException(for session: any BlockablePage, active: Bool) {
+        guard let view = session.webView, let host = view.url?.host?.lowercased() else { return }
+        if active {
+            tabExceptions.setObject(host as NSString, forKey: view)
+        } else {
+            guard tabExceptions.object(forKey: view) != nil else { return }
+            tabExceptions.removeObject(forKey: view)
+        }
+        reconcileAndReload(session)
+    }
+
+    public func hasTabException(for session: any BlockablePage) -> Bool {
+        guard let view = session.webView else { return false }
+        return tabExceptions.object(forKey: view) != nil
+    }
+
     public func allowDomain(_ host: String, allowed: Bool = true) {
         let norm = host.lowercased()
         if allowed { allowedDomains.insert(norm) } else { allowedDomains.remove(norm) }
@@ -109,7 +128,10 @@ public final class ContentBlockerManager: NSObject {
 
     /// The site or tab is left alone by both the blocker and link cleaning.
     private func isSiteExempt(_ session: any BlockablePage, host: String?) -> Bool {
-        isTemporarilyDisabled(tabId: session.itemID) || isDomainAllowed(host) || session.isOAuthFlow
+        if let view = session.webView, let host, tabExceptions.object(forKey: view) as String? == host.lowercased() {
+            return true
+        }
+        return isTemporarilyDisabled(tabId: session.itemID) || isDomainAllowed(host) || session.isOAuthFlow
             || (host != nil && continuedHosts[session.itemID] == host?.lowercased())
     }
 
@@ -333,6 +355,9 @@ public final class ContentBlockerManager: NSObject {
     // MARK: - Per-Navigation (main frame, from PageSession.decidePolicyFor)
 
     public func setupContentBlockerScripts(for url: URL, in webView: WKWebView, tab session: any BlockablePage) {
+        if let exempt = tabExceptions.object(forKey: webView), exempt as String != url.host?.lowercased() {
+            tabExceptions.removeObject(forKey: webView)
+        }
         if let continued = continuedHosts[session.itemID], continued != url.host?.lowercased() {
             continuedHosts[session.itemID] = nil
         }
