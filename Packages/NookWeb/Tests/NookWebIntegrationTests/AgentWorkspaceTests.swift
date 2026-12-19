@@ -205,6 +205,29 @@ struct AgentWorkspaceTests {
         #expect(tabs.item(caller.folderID) == nil)
     }
 
+    @Test func agentCleanupPreservesHandoffsUntilReleased() async throws {
+        let fixture = Workspace()
+        defer { fixture.cleanUp() }
+        let tabs = fixture.tabs
+        let caller = try tabs.startAgentCaller(id: "test", name: "Test", logins: nil)
+        let login = try #require(await tabs.openAgentTab(blank, for: caller, name: "login"))
+        let work = try #require(await tabs.openAgentTab(blank, for: caller))
+        let other = try tabs.startAgentCaller(id: "other", name: "Other", logins: nil)
+        let unrelated = try #require(await tabs.openAgentTab(blank, for: other))
+        tabs.setAgentHandoff(login, of: caller, reason: "Sign in")
+        #expect(tabs.closeAgentTabs(of: caller, only: [login]) == 0)
+        #expect(tabs.closeAgentTabs(of: caller, only: [login, work, work, unrelated]) == 1)
+        #expect(tabs.agentTabs(of: other) == [unrelated])
+        _ = try #require(await tabs.openAgentTab(blank, for: caller))
+        #expect(tabs.closeAgentTabs(of: caller) == 1)
+        #expect(tabs.agentTabs(of: caller) == [login])
+        #expect(tabs.agentTab(named: "login", of: caller) == login)
+        #expect(tabs.agentHandoffs(of: caller)[login] == "Sign in")
+        tabs.setAgentHandoff(login, of: caller, reason: nil)
+        #expect(tabs.closeAgentTabs(of: caller) == 1)
+        #expect(tabs.agentTabs(of: caller).isEmpty)
+    }
+
     @Test func handedOffTabOpensFromItsLinkInTheAgentSpace() async throws {
         let fixture = Workspace()
         defer { fixture.cleanUp() }

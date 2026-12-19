@@ -5,7 +5,7 @@
 //
 //  The Agent space: where DevMCP agents browse. Each connected agent (an MCP session) is a
 //  caller with a folder of its own tabs and a website data store of its own, empty or holding a
-//  one-way copy of one space's cookies, so nothing an agent does signs the person in or out.
+//  one-way copy of one space's cookies. The site may still use the same server session.
 //  Agent activity never changes the space a window shows; the person opens the space to watch,
 //  and a window there stays with the agent whose tab the person picked.
 //
@@ -251,13 +251,22 @@ extension TabsController {
         return true
     }
 
-    /// Closes `caller`'s tabs and keeps its folder and logins for its next call.
-    public func closeAgentTabs(of caller: AgentCaller) {
-        let tabs = tree.children(of: .folder(itemID: caller.folderID)).map(\.id)
-        guard !tabs.isEmpty else { return }
-        grouped {
-            for id in tabs { remove(id, promotingChildren: false, archiving: nil) }
+    /// Agent cleanup must leave the person's handoffs open, including children of closing tabs.
+    @discardableResult
+    public func closeAgentTabs(of caller: AgentCaller, only requested: [UUID]? = nil) -> Int {
+        let open = agentTabs(of: caller)
+        let protected = agentHandoffs(of: caller)
+        if requested == nil, protected.isEmpty {
+            let roots = tree.children(of: .folder(itemID: caller.folderID)).map(\.id)
+            grouped {
+                for id in roots { remove(id, promotingChildren: false, archiving: nil) }
+            }
+            return open.count
         }
+        let selected = Set(requested ?? open)
+        let closing = open.filter { selected.contains($0) && protected[$0] == nil }
+        if !closing.isEmpty { close(closing, archive: requested != nil) }
+        return closing.count
     }
 
     /// The caller whose folder holds `itemID`, at any depth.
