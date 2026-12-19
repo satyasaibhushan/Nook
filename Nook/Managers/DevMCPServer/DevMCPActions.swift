@@ -16,7 +16,7 @@ extension DevMCPServer {
     static let actionTools: [AIToolDefinition] = [
         AIToolDefinition(
             name: "fill",
-            description: "Type value into a text field, text area or contenteditable (ref from snapshot, or selector), replacing what it holds unless append: true. A select gets the option with that value or label. submit: true presses Enter afterwards. Answers with what followed, as clickElement does.",
+            description: "Type value into a text field, text area or contenteditable (ref from snapshot, or selector across same-origin frames and open shadow roots), replacing what it holds unless append: true. A select gets the option with that value or label. submit: true presses Enter afterwards. Answers with what followed, as clickElement does.",
             parameters: ["type": "object", "properties": [
                 "ref": ["type": "string"], "selector": ["type": "string"],
                 "value": ["type": "string"], "append": ["type": "boolean"], "submit": ["type": "boolean"],
@@ -25,7 +25,7 @@ extension DevMCPServer {
         ),
         AIToolDefinition(
             name: "press",
-            description: "Press a key, at the element with ref or selector (focused first) or the focused one: Enter, Tab, Escape, Backspace, Delete, Space, ArrowUp/Down/Left/Right, Home, End, PageUp, PageDown or one character, with Shift+, Control+, Alt+ or Meta+ in front (Meta+a selects all). The page gets keydown, keypress and keyup; unless it prevents the keydown, the key does what it does in a browser (Enter submits a form or follows a link, Tab moves focus). Answers with what followed, as clickElement does.",
+            description: "Press a key at the element with ref or selector (focused first) or the focused one, including in same-origin frames and open shadow roots: Enter, Tab, Escape, Backspace, Delete, Space, ArrowUp/Down/Left/Right, Home, End, PageUp, PageDown or one character, with Shift+, Control+, Alt+ or Meta+ in front (Meta+a selects all). The page gets keydown, keypress and keyup; unless it prevents the keydown, the key does what it does in a browser (Enter submits a form or follows a link, Tab moves focus). Answers with what followed, as clickElement does.",
             parameters: ["type": "object", "properties": [
                 "key": ["type": "string"], "ref": ["type": "string"], "selector": ["type": "string"],
                 "dialogs": dialogsProperty,
@@ -33,12 +33,12 @@ extension DevMCPServer {
         ),
         AIToolDefinition(
             name: "uploadFile",
-            description: "Attach local files to a file input. paths lists their absolute paths; ref, selector or text names the <input type=\"file\"> (a hidden one works), its label, or an element holding just that input. Use frame to look up an input inside a same-origin iframe. The file chooser the input opens is answered with the files, so the page gets the files and the input and change events a person's pick gives it. When the top-level page makes its input only on a click (an Upload button), name that control and pass click: true: it is clicked and the chooser it opens takes the files. Answers with the files attached and what followed, as clickElement does.",
+            description: "Attach local files to a file input. paths lists their absolute paths; ref, selector or text names the <input type=\"file\"> (a hidden one works), its label, or an element holding just that input. Use frame to look up an input inside a same-origin iframe. Targets can also be reached directly by ref in nested same-origin frames and open shadow roots. The file chooser the input opens is answered with the files, so the page gets the files and the input and change events a person's pick gives it. When the page makes its input only on a click (an Upload button), name that control and pass click: true: it is clicked and the chooser it opens takes the files. Answers with the files attached and what followed, as clickElement does.",
             parameters: ["type": "object", "properties": [
                 "paths": ["type": "array", "items": ["type": "string"],
                           "description": "Absolute paths of the files; more than one only for an input that takes several."],
                 "ref": ["type": "string"], "selector": ["type": "string"], "text": ["type": "string"],
-                "frame": ["type": "string", "description": "CSS selector of a same-origin iframe in the top-level page. Use with a file input, label or container."],
+                "frame": ["type": "string", "description": "CSS selector of an accessible same-origin iframe, including a nested iframe. Use with a file input, label or container."],
                 "click": ["type": "boolean", "description": "The element is not the input but the control that opens the file chooser: click it."],
                 "force": ["type": "boolean", "description": "With click: click from script even when the control is hidden or covered."],
                 "dialogs": dialogsProperty,
@@ -49,7 +49,7 @@ extension DevMCPServer {
     static let checkTools: [AIToolDefinition] = [
         AIToolDefinition(
             name: "expect",
-            description: "Wait until the selected tab meets every condition given, checking every 0.1 s, then answer PASS, or FAIL with the actual values when timeout seconds (default 5, at most 20) pass first. url and title: the page's. state, text, value, count: of the element with ref or selector (the page body for text when neither is given; count is how many match selector). state: visible, hidden (also when absent), attached, detached, enabled, disabled, checked, unchecked, focused or filled. For passwords, cards and one-time codes use state filled. Value checks are unavailable for sensitive fields. Texts match when they contain the expected one, or equal it with exact: true.",
+            description: "Wait until the selected tab meets every condition given, checking every 0.1 s, then answer PASS, or FAIL with the actual values when timeout seconds (default 5, at most 20) pass first. url and title: the page's. state, text, value, count: of the element with ref or selector (the page body for text when neither is given; count includes matches in same-origin frames and open shadow roots). state: visible, hidden (also when absent), attached, detached, enabled, disabled, checked, unchecked, focused or filled. For passwords, cards and one-time codes use state filled. Value checks are unavailable for sensitive fields. Texts match when they contain the expected one, or equal it with exact: true.",
             parameters: ["type": "object", "properties": [
                 "url": ["type": "string"], "title": ["type": "string"],
                 "ref": ["type": "string"], "selector": ["type": "string"],
@@ -78,7 +78,7 @@ extension DevMCPServer {
         "force": ["type": "boolean", "description": "Click from script even when the element is hidden or covered."],
         "dialogs": dialogsProperty,
     ]
-    static let clickDescription = "Click an element (ref from snapshot, a CSS selector, or its visible text) with a real mouse click at its centre, scrolled into view. Reports hidden, disabled or covered targets and where a missed click landed when known. Use force: true for a scripted click. Answers with what followed: navigation and title, new tabs, dialogs, console errors, and the outline's change when the page was snapshotted before."
+    static let clickDescription = "Click an element (ref from snapshot, a CSS selector, or its visible text) in the page, same-origin frames and open shadow roots with a real mouse click at its centre, scrolled into view. Reports hidden, disabled or covered targets and where a missed click landed when known. Use force: true for a scripted click. Answers with what followed: navigation and title, new tabs, dialogs, console errors, and the outline's change when the page was snapshotted before."
 
     /// Runs `name` on `session` and reports what followed.
     func runAction(_ name: String, _ args: [String: Any], session: PageSession, caller: AgentCaller,
@@ -123,8 +123,8 @@ extension DevMCPServer {
         guard spec["ref"] != nil || spec["selector"] != nil else { throw ActionError("Pass ref or selector.") }
         guard let value = args["value"] as? String else { throw ActionError("Pass value.") }
         let append = args["append"] as? Bool == true
-        guard let field = try await session.agentScript("return __nookAgent.focusField(spec, append)",
-                                                        arguments: ["spec": spec, "append": append]) as? [String: Any],
+        guard let field = try await session.agentScript("return __nookAgent.focusField(spec, append, value)",
+                                                        arguments: ["spec": spec, "append": append, "value": value]) as? [String: Any],
               let element = field["element"] as? String, let ref = field["ref"] as? String else {
             throw ActionError("Could not focus the field.")
         }
@@ -134,19 +134,15 @@ extension DevMCPServer {
                                                        arguments: ["ref": ref, "value": value]) as? String ?? value
             did = "Chose \"\(chosen)\" in \(element)."
         } else {
-            let expected = append ? (field["before"] as? String ?? "") + value : value
-            if value.isEmpty {
-                if !append { try session.agentEditCommand("deleteBackward:") }
-            } else {
-                try session.agentInsertText(value)
+            if field["focused"] as? Bool == true {
+                if value.isEmpty {
+                    if !append { try session.agentEditCommand("deleteBackward:") }
+                } else {
+                    try session.agentInsertText(value)
+                }
             }
-            let now = try await session.agentScript("return __nookAgent.fieldValue(ref)", arguments: ["ref": ref]) as? String
-            if now == expected {
-                did = "Filled \(element)."
-            } else {
-                _ = try await session.agentScript("__nookAgent.setValue(ref, value)", arguments: ["ref": ref, "value": expected])
-                did = "Filled \(element) from script: typing did not reach it."
-            }
+            let typed = try await session.agentScript("return __nookAgent.finishFill(ref)", arguments: ["ref": ref]) as? Bool
+            did = typed == true ? "Filled \(element)." : "Filled \(element) from script: typing did not reach it."
         }
         if args["submit"] as? Bool == true {
             did += " " + (try await press(session, spec: ["ref": ref], key: "Enter"))
@@ -164,14 +160,21 @@ extension DevMCPServer {
         if clickControl && !frame.isEmpty {
             throw ActionError("With frame, name the file input, its label or its container and omit click: true.")
         }
-        // The next chooser the page opens takes the files, as many as its input accepts.
-        var taken: [URL]?
-        session.agentFileChooser = { multiple in
-            let answer = multiple ? files : Array(files.prefix(1))
-            taken = answer
-            return answer
+        // Arm the chooser only after validating what the request can target.
+        guard session.agentFileChooser == nil else {
+            throw ActionError("This tab is already waiting for an upload chooser.")
         }
-        defer { session.agentFileChooser = nil }
+        var taken: [URL]?
+        func armChooser() throws {
+            guard session.agentFileChooser == nil else {
+                throw ActionError("This tab is already waiting for an upload chooser.")
+            }
+            session.agentFileChooser = { multiple in
+                let answer = multiple ? files : Array(files.prefix(1))
+                taken = answer
+                return answer
+            }
+        }
         func chooserAnswered(within seconds: Double) async throws -> Bool {
             let deadline = ContinuousClock.now + .seconds(seconds)
             while taken == nil && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(25)) }
@@ -179,6 +182,8 @@ extension DevMCPServer {
         }
 
         if clickControl {
+            try armChooser()
+            defer { if taken == nil { session.agentFileChooser = nil } }
             let clicked = try await click(session, spec: spec, force: args["force"] as? Bool == true)
             guard try await chooserAnswered(within: 5), let taken else {
                 throw ActionError("\(clicked) No file chooser opened within 5s, so nothing was attached.")
@@ -198,11 +203,15 @@ extension DevMCPServer {
         if files.count > 1, target["multiple"] as? Bool != true {
             throw ActionError("\(element) takes one file; \(files.count) were passed.")
         }
+        try armChooser()
+        var chooserArmed = true
+        defer { if chooserArmed && taken == nil { session.agentFileChooser = nil } }
         _ = try await session.agentScript("__nookAgent.clickFileInput(ref)", arguments: ["ref": ref])
         var how = ""
         if try await !chooserAnswered(within: 2) {
             // The page kept the click from opening a chooser: hand the input the bytes instead.
             session.agentFileChooser = nil
+            chooserArmed = false
             let payload: [[String: Any]] = try files.map {
                 let modified = try $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? Date()
                 return ["name": $0.lastPathComponent, "base64": try Data(contentsOf: $0).base64EncodedString(),
@@ -219,11 +228,14 @@ extension DevMCPServer {
         let deadline = ContinuousClock.now + .seconds(1)
         repeat {
             attached = (try? await session.agentScript("return __nookAgent.attachedFiles()")) as? [String: Any]
-            if attached == nil || attached?["changed"] as? Bool == true { break }
+            if attached == nil || attached?["changed"] as? Bool == true || attached?["stale"] as? Bool == true { break }
             try await Task.sleep(for: .milliseconds(50))
         } while ContinuousClock.now < deadline
         guard let attached else {
             return "Attached \(files.map(\.lastPathComponent).joined(separator: ", ")) to \(element)\(how)."
+        }
+        if attached["stale"] as? Bool == true {
+            throw ActionError("The file input left the page before the attachment could be confirmed. Take a new snapshot before retrying.")
         }
         let held = (attached["files"] as? [[String: Any]] ?? []).map {
             "\($0["name"] as? String ?? "") (\(($0["type"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "no type"), \(($0["size"] as? NSNumber)?.intValue ?? 0) bytes)"
@@ -363,6 +375,7 @@ extension DevMCPServer {
         if let value, !matches(p["value"] as? String, value) {
             out.append(found == 0 ? "no element matches" : "value is \((p["value"] as? String).map { "\"\($0)\"" } ?? "none")")
         }
+        if !out.isEmpty, let hint = p["boundaryHelp"] as? String { out.append(hint) }
         return Array(NSOrderedSet(array: out)) as? [String] ?? out
     }
 

@@ -349,8 +349,136 @@ struct AgentWorkspaceTests {
         #expect(try await view.evaluateJavaScript("window.overlayClicked === true") as? Bool == true)
     }
 
-    @Test(arguments: [true, false])
-    func fileInputInSameOriginIframeReceivesFilesAndEvents(useChooser: Bool) async throws {
+    @Test func agentUsesStableRefsAcrossNestedFramesAndOpenShadows() async throws {
+        let fixture = Workspace()
+        defer { fixture.cleanUp() }
+        let (page, view, window) = try await clickPage(in: fixture)
+        defer { window.contentView = nil }
+        _ = try await view.callAsyncJavaScript("""
+            const attachFrame = (root, frame, html) => new Promise(resolve => {
+              frame.onload = resolve;
+              frame.srcdoc = html;
+              root.append(frame);
+            });
+            document.body.innerHTML = '<div style="height:1100px"></div><div id="outer-host"></div>';
+            const outer = document.createElement('iframe');
+            outer.style.cssText = 'width:350px;height:280px;border:7px solid red;transform:scale(.9);transform-origin:top left';
+            const outerRoot = document.querySelector('#outer-host').attachShadow({mode: 'open'});
+            await attachFrame(outerRoot, outer, '<div style="height:400px"></div><div id="inner-host"></div>');
+            const inner = outer.contentDocument.createElement('iframe');
+            inner.style.cssText = 'width:280px;height:180px;border:5px solid blue';
+            await attachFrame(outer.contentDocument.body, inner, '<div id="component"></div>');
+            const host = inner.contentDocument.querySelector('#component');
+            const root = host.attachShadow({mode: 'open'});
+            root.innerHTML = '<button id="run"><span>Nested action</span></button><label id="label" for="secret">Nested secret</label>' +
+              '<input id="secret" aria-labelledby="label" type="password">';
+            root.querySelector('#secret').value = 'old-secret';
+            window.clicks = 0;
+            root.querySelector('#run').onclick = event => { if (event.isTrusted) window.clicks++; };
+            root.querySelector('#secret').onkeydown = event => {
+              window.lastKey = event.key;
+              if (event.key === 'Escape') event.preventDefault();
+            };
+            root.querySelector('#secret').onkeyup = event => { window.releasedKey = event.key; };
+            window.innerFixtureFrame = inner;
+            """, arguments: [:], in: nil, contentWorld: .page)
+
+        let outlineScript = "return __nookDevPicker.snapshot('', 12, 300)"
+        let outline = try #require(await page.agentScript(outlineScript) as? String)
+        #expect(outline.contains("open shadow root"))
+        #expect(outline.contains("button \"Nested action\""))
+        #expect(outline.contains("textbox \"Nested secret\" [value hidden]"))
+        #expect(!outline.contains("old-secret"))
+        #expect(try await page.agentScript(outlineScript) as? String == outline)
+
+        let target = try #require(outline.split(separator: "\n").first { $0.contains("Nested action") })
+        let ref = try #require(target.split(separator: "=").last?.dropLast()).description
+        #expect(try await page.agentClick(["ref": ref], force: false).hasPrefix("Clicked button"))
+        #expect(try await view.evaluateJavaScript("window.clicks") as? Int == 1)
+
+        _ = try await view.evaluateJavaScript("""
+            document.body.insertAdjacentHTML('beforeend', '<div id="obstruction" aria-label="Outer overlay" style="position:fixed;inset:0;z-index:10"></div>');
+            """)
+        let covered = await #expect(throws: AgentInputError.self) {
+            try await page.agentClick(["ref": ref], force: false)
+        }
+        #expect(covered?.localizedDescription.contains("covered by div \"Outer overlay\"") == true)
+        _ = try await view.evaluateJavaScript("document.querySelector('#obstruction').remove()")
+
+        let field = try #require(await page.agentScript("""
+            return __nookAgent.focusField({selector: '#secret'}, true, '-new');
+            """) as? [String: Any])
+        let secretRef = try #require(field["ref"] as? String)
+        #expect(field["focused"] as? Bool == true)
+        #expect(field["before"] == nil)
+        try page.agentInsertText("-new")
+        _ = try await page.agentScript("return __nookAgent.finishFill(ref)", arguments: ["ref": secretRef])
+        #expect(try await view.evaluateJavaScript("""
+            window.innerFixtureFrame.contentDocument.querySelector('#component').shadowRoot.querySelector('#secret').value === 'old-secret-new'
+            """) as? Bool == true)
+        let probe = try #require(await page.agentScript("""
+            return __nookAgent.probe({ref});
+            """, arguments: ["ref": secretRef]) as? [String: Any])
+        #expect(probe["filled"] as? Bool == true)
+        #expect(probe["focused"] as? Bool == true)
+        #expect(probe["value"] as? String == nil)
+
+        let key = try #require(await page.agentScript("""
+            return __nookAgent.keyDown({}, 'Escape', {});
+            """) as? [String: Any])
+        #expect(key["prevented"] as? Bool == true)
+        #expect(try await view.evaluateJavaScript("window.lastKey") as? String == "Escape")
+        _ = try await page.agentScript("__nookAgent.keyUp('Escape', {})")
+        #expect(try await view.evaluateJavaScript("window.releasedKey") as? String == "Escape")
+        let tab = try #require(await page.agentScript("return __nookAgent.keyDown({}, 'Tab', {shift: true})") as? [String: Any])
+        #expect((tab["focused"] as? String)?.contains("Nested action") == true)
+
+        _ = try await view.callAsyncJavaScript("""
+            const frame = window.innerFixtureFrame;
+            window.oldButton = frame.contentDocument.querySelector('#component').shadowRoot.querySelector('#run');
+            await new Promise(resolve => {
+              frame.onload = resolve;
+              frame.srcdoc = '<button id="run">Replacement</button>';
+            });
+            """, arguments: [:], in: nil, contentWorld: .page)
+        let stale = await #expect(throws: AgentInputError.self) {
+            try await page.agentClick(["ref": ref], force: true)
+        }
+        #expect(stale?.localizedDescription.contains("Take a new snapshot") == true)
+        #expect(try await page.agentScript("return __nookAgent.probe({selector: '#run'}).count") as? Int == 1)
+    }
+
+    @Test func inaccessibleFrameAndClosedShadowKeepTheirContentsPrivate() async throws {
+        let fixture = Workspace()
+        defer { fixture.cleanUp() }
+        let (page, view, window) = try await clickPage(in: fixture)
+        defer { window.contentView = nil }
+        _ = try await view.callAsyncJavaScript("""
+            const root = document.body.appendChild(document.createElement('div')).attachShadow({mode: 'closed'});
+            root.innerHTML = '<button id="private-control">Closed shadow content</button>';
+            const frame = document.createElement('iframe');
+            frame.title = 'External sign-in';
+            frame.setAttribute('sandbox', '');
+            frame.srcdoc = '<button id="private-control">Sandboxed content</button>';
+            await new Promise(resolve => {
+              frame.onload = resolve;
+              document.body.append(frame);
+            });
+            """, arguments: [:], in: nil, contentWorld: .page)
+
+        let outline = try #require(await page.agentScript("return __nookDevPicker.snapshot('', 12, 300)") as? String)
+        #expect(outline.contains("External sign-in"))
+        #expect(outline.contains("use handoff"))
+        #expect(!outline.contains("Closed shadow content"))
+        #expect(!outline.contains("Sandboxed content"))
+        let error = await #expect(throws: AgentInputError.self) {
+            try await page.agentClick(["selector": "#private-control"], force: false)
+        }
+        #expect(error?.localizedDescription.contains("use handoff") == true)
+    }
+
+    @Test(arguments: [true, false], [true, false])
+    func fileInputInSameOriginIframeReceivesFilesAndEvents(useChooser: Bool, nested: Bool) async throws {
         let fixture = Workspace()
         defer { fixture.cleanUp() }
         let (page, view, window) = try await clickPage(in: fixture)
@@ -368,16 +496,30 @@ struct AgentWorkspaceTests {
               frame.onload = resolve;
               document.body.append(frame);
             });
-            const input = frame.contentDocument.querySelector('input');
+            let root = frame.contentDocument;
+            if (nested) {
+              const inner = root.createElement('iframe');
+              inner.id = 'nested-upload';
+              inner.srcdoc = '<div id="uploader"></div>';
+              await new Promise(resolve => {
+                inner.onload = resolve;
+                root.body.replaceChildren(inner);
+              });
+              root = inner.contentDocument.querySelector('#uploader').attachShadow({mode: 'open'});
+              root.innerHTML = frame.srcdoc.replace(' hidden', '');
+            }
+            const input = root.querySelector('input');
             window.uploadEvents = [];
             for (const type of ['input', 'change']) {
               input.addEventListener(type, event => window.uploadEvents.push(event.type));
             }
-            """, arguments: [:], in: nil, contentWorld: .page)
+            """, arguments: ["nested": nested], in: nil, contentWorld: .page)
 
         let target = try #require(await page.agentScript("""
-            return __nookAgent.fileInput({ selector: 'label' }, '#upload-frame')
-            """) as? [String: Any])
+            const spec = {selector: 'label'};
+            if (nested) spec.ref = __nookDevPicker.ref(__nookAgent.find(spec));
+            return __nookAgent.fileInput(spec, nested ? '#nested-upload' : '#upload-frame');
+            """, arguments: ["nested": nested]) as? [String: Any])
         let ref = try #require(target["ref"] as? String)
         #expect(target["multiple"] as? Bool == true)
         #expect((target["element"] as? String)?.contains("Frame attachment") == true)

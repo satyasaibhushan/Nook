@@ -15,7 +15,7 @@ enum DevPickerScript {
     static let marker = "// Nook Dev Picker"
     static let world = WKContentWorld.world(name: "NookDevPicker")
 
-    // ponytail: main frame only; reaching iframes needs per-frame calls through the _frames SPI.
+    // The picker UI runs in the main frame. Agent queries traverse accessible DOM boundaries.
     static var userScript: WKUserScript {
         WKUserScript(source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: world)
     }
@@ -115,11 +115,11 @@ enum DevPickerScript {
         return el.type === 'password' || /cc-|password|one-time-code/i.test(el.getAttribute('autocomplete') || '');
       }
       function nameOf(el) {
-        const doc = el.ownerDocument;
+        const root = el.getRootNode();
         const by = el.getAttribute('aria-labelledby');
-        const labelled = by && by.split(/\\s+/).map(id => doc.getElementById(id)).filter(Boolean)
+        const labelled = by && by.split(/\\s+/).map(id => root.getElementById?.(id)).filter(Boolean)
           .map(n => n.textContent).join(' ');
-        const forLabel = (el.id && doc.querySelector('label[for="' + CSS.escape(el.id) + '"]')) ||
+        const forLabel = (el.id && root.querySelector?.('label[for="' + CSS.escape(el.id) + '"]')) ||
           (el.matches('input, select, textarea') && el.closest('label'));
         const buttonValue = el.matches('input[type=submit], input[type=button], input[type=reset]') ? el.value : '';
         const name = el.getAttribute('aria-label') || labelled || el.getAttribute('alt') || el.getAttribute('title') ||
@@ -253,20 +253,63 @@ enum DevPickerScript {
       const LEAF = new Set(['link', 'button', 'heading', 'img', 'textbox', 'searchbox', 'checkbox', 'radio',
         'slider', 'combobox', 'option', 'progressbar', 'switch', 'tab', 'menuitem']);
       const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD', 'META', 'LINK']);
-      // Refs name elements for agents across snapshots: an element keeps its ref while the page lives.
+      const frameElement = el => el.matches('iframe, frame');
+      const boundaryHelp = 'If the control is inside a cross-origin or sandboxed frame or a closed shadow root, use handoff to interact with it manually.';
+      function frameDocument(frame) {
+        try { return frame.contentDocument; } catch (_) { return null; }
+      }
+      function parentFrame(doc) {
+        try {
+          const frame = doc.defaultView?.frameElement;
+          return frame && frame.contentDocument === doc ? frame : null;
+        } catch (_) { return null; }
+      }
+      function reachable(el) {
+        for (let node = el; node;) {
+          if (!node.isConnected) return false;
+          const root = node.getRootNode();
+          if (root.host) {
+            if (root.host.shadowRoot !== root) return false;
+            node = root.host;
+          } else {
+            if (root === document) return true;
+            node = parentFrame(root);
+          }
+        }
+        return false;
+      }
+      function composedChildren(el) {
+        if (el.shadowRoot) return el.shadowRoot.childNodes;
+        const assigned = el.localName === 'slot' ? el.assignedNodes({ flatten: true }) : [];
+        return assigned.length ? assigned : el.childNodes;
+      }
+      function* roots(root) {
+        yield root;
+        for (const el of root.querySelectorAll('*')) {
+          if (el.shadowRoot) yield* roots(el.shadowRoot);
+          const doc = frameElement(el) && frameDocument(el);
+          if (doc) yield* roots(doc);
+        }
+      }
+      function* matches(selector, root = document) {
+        for (const context of roots(root)) yield* context.querySelectorAll(selector);
+      }
+      // Refs survive snapshots, but never alias an element after a document is replaced.
       const refOf = new WeakMap(), byRef = new Map();
+      const documentID = crypto.getRandomValues(new Uint32Array(2)).join('-');
       let lastRef = 0;
       function ref(el) {
         let r = refOf.get(el);
-        if (!r) { r = 'e' + (++lastRef); refOf.set(el, r); byRef.set(r, new WeakRef(el)); }
+        if (!r) { r = 'e' + (++lastRef) + '-' + documentID; refOf.set(el, r); byRef.set(r, new WeakRef(el)); }
         return r;
       }
       function resolve(r) {
-        const el = byRef.get(r) && byRef.get(r).deref();
-        return el && el.isConnected ? el : null;
+        const el = byRef.get(r)?.deref();
+        if (!el) byRef.delete(r);
+        return el && reachable(el) ? el : null;
       }
       function snapshot(selector, maxDepth, maxNodes) {
-        const root = selector ? document.querySelector(selector) : document.body;
+        const root = selector ? matches(selector).next().value : document.body;
         if (!root) return null;
         const lines = [];
         let omitted = 0;
@@ -277,7 +320,7 @@ enum DevPickerScript {
         }
         function hidden(el) {
           if (el.hidden || el.getAttribute('aria-hidden') === 'true') return true;
-          const cs = getComputedStyle(el);
+          const cs = el.ownerDocument.defaultView.getComputedStyle(el);
           return cs.display === 'none' || cs.visibility === 'hidden';
         }
         function states(el, role) {
@@ -302,18 +345,38 @@ enum DevPickerScript {
             return;
           }
           if (node.nodeType !== 1 || SKIP.has(node.tagName) || hidden(node)) return;
+          if (lines.length >= maxNodes) { omitted++; return; }
+          if (frameElement(node)) {
+            const doc = frameDocument(node);
+            const name = nameOf(node).slice(0, 80);
+            const label = 'iframe' + (name ? ' "' + name + '"' : '') + ' [ref=' + ref(node) + ']';
+            if (emit(depth, label + (doc ? '' : ' (inaccessible frame). ' + boundaryHelp)) && doc?.body) {
+              walk(doc.body, depth + 1);
+            }
+            return;
+          }
           const role = roleOf(node);
-          if (!role) { for (const c of node.childNodes) walk(c, depth); return; }
+          if (!role) { children(node, depth); return; }
           const name = LEAF.has(role) || node.hasAttribute('aria-label') ? nameOf(node).slice(0, 80) : '';
           if (!emit(depth, role + (name ? ' "' + name + '"' : '') + states(node, role) + ' [ref=' + ref(node) + ']')) return;
-          if (!LEAF.has(role)) for (const c of node.childNodes) walk(c, depth + 1);
+          if (!LEAF.has(role) || node.shadowRoot) children(node, depth + 1);
+        }
+        function children(node, depth) {
+          if (node.shadowRoot) {
+            if (depth > maxDepth) { omitted++; return; }
+            if (emit(depth, 'open shadow root [ref=' + ref(node) + ']')) {
+              for (const child of composedChildren(node)) walk(child, depth + 1);
+            }
+            return;
+          }
+          for (const child of composedChildren(node)) walk(child, depth);
         }
         walk(root, 0);
         // Children of a cut node are never visited, so a count here would undercount.
         if (omitted) lines.push('- … cut at maxNodes or maxDepth; raise them or pick a narrower selector');
         return lines.join('\\n');
       }
-      window.__nookDevPicker = { start, stop, flash, snapshot, ref, resolve, roleOf, nameOf, sensitive };
+      window.__nookDevPicker = { start, stop, flash, snapshot, ref, resolve, reachable, matches, frameElement, frameDocument, parentFrame, composedChildren, boundaryHelp, roleOf, nameOf, sensitive };
     })();
     """
 }

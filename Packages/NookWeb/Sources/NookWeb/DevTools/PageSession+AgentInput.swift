@@ -94,9 +94,6 @@ extension PageSession {
             throw AgentInputError.page("The mouse click meant for \(element) landed on \(target). Take a new snapshot.")
         case nil:
             if receipt.sawUntrustedClick { return "Clicked \(element) (the page saw an untrusted click)." }
-            if spot["frame"] as? Bool == true {
-                return "Sent a mouse click to \(element). The top-level page cannot confirm clicks inside a frame."
-            }
             throw AgentInputError.page("The page did not report a mouse click on \(element). Take a new snapshot or pass force: true to click it from script.")
         }
     }
@@ -199,34 +196,42 @@ enum AgentInputScript {
       const P = window.__nookDevPicker;
       const CLICKABLE = 'a, button, input[type="submit"], input[type="button"], input[type="checkbox"], input[type="radio"], [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="checkbox"], [onclick], summary, label';
       function visible(el) {
-        const r = el.getBoundingClientRect();
-        return r.width > 0 && r.height > 0 && el.ownerDocument.defaultView.getComputedStyle(el).visibility !== 'hidden';
+        for (let node = el; node; node = P.parentFrame(node.ownerDocument)) {
+          const r = node.getBoundingClientRect();
+          if (!r.width || !r.height || node.ownerDocument.defaultView.getComputedStyle(node).visibility !== 'visible') return false;
+        }
+        return true;
+      }
+      function within(el, doc) {
+        for (let owner = el.ownerDocument; owner; owner = P.parentFrame(owner)?.ownerDocument) {
+          if (owner === doc) return true;
+        }
+        return false;
       }
       function find(spec, doc = document) {
         if (spec.ref) {
           const el = P.resolve(spec.ref);
-          if (!el || el.ownerDocument !== doc) {
-            const where = doc === document ? 'on this page. Take a new snapshot.' : 'in the selected iframe.';
-            throw new Error('No element with ref ' + spec.ref + ' ' + where);
+          if (!el || !within(el, doc)) {
+            throw new Error('No element with ref ' + spec.ref + ' in this document scope. Take a new snapshot.');
           }
           return el;
         }
         if (spec.selector) {
-          const el = doc.querySelector(spec.selector);
-          if (!el) throw new Error('Nothing matches ' + spec.selector);
+          const el = P.matches(spec.selector, doc).next().value;
+          if (!el) throw new Error('Nothing matches ' + spec.selector + '. ' + P.boundaryHelp);
           return el;
         }
         if (spec.text) {
           const query = spec.text.trim().toLowerCase();
           let best = null, bestLength = Infinity;
-          for (const el of doc.querySelectorAll(spec.clickable ? CLICKABLE : '*')) {
+          for (const el of P.matches(spec.clickable ? CLICKABLE : '*', doc)) {
             if (!visible(el)) continue;
             const label = (P.nameOf(el) || el.textContent || '').trim();
             const lower = label.toLowerCase();
             if (lower === query) return el;
             if (lower.includes(query) && label.length < bestLength) { best = el; bestLength = label.length; }
           }
-          if (!best) throw new Error('No visible element has the text ' + JSON.stringify(spec.text));
+          if (!best) throw new Error('No visible element has the text ' + JSON.stringify(spec.text) + '. ' + P.boundaryHelp);
           return best;
         }
         throw new Error('Pass ref, selector or text');
@@ -238,110 +243,198 @@ enum AgentInputScript {
       }
 
       // Where to click `spec`: its centre after scrolling it into view, and what covers it there.
+      function composedParent(el) { return el.assignedSlot || el.parentElement || el.getRootNode().host; }
       function matchesClickTarget(el, hit) {
-        return hit === el || el.contains(hit) || el.control === hit || hit.control === el;
-      }
-      // A select drawn as a button: a real click opens a native menu, where a list box takes it.
-      function opensMenu(el) { return el instanceof HTMLSelectElement && !el.multiple && el.size <= 1; }
-      let pendingClick = null;
-      window.addEventListener('click', e => {
-        if (!pendingClick || !(e.target instanceof Element)) return;
-        const { el, handler } = pendingClick;
-        const matches = matchesClickTarget(el, e.target);
-        if (e.isTrusted) pendingClick = null;
-        if (matches || e.isTrusted) {
-          window.webkit.messageHandlers[handler]?.postMessage(matches ? { trusted: e.isTrusted } : { unexpected: describe(e.target) });
+        for (let node = hit; node; node = composedParent(node)) {
+          if (node === el || el.control === node || node.control === el) return true;
         }
-      }, true);
+        return false;
+      }
+      function hitAt(doc, x, y) {
+        let hit = doc.elementFromPoint(x, y);
+        while (hit?.shadowRoot) {
+          const inner = hit.shadowRoot.elementFromPoint(x, y);
+          if (!inner || inner === hit) break;
+          hit = inner;
+        }
+        return hit;
+      }
+      function scrollTo(el) {
+        el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+        for (let frame = P.parentFrame(el.ownerDocument); frame; frame = P.parentFrame(frame.ownerDocument)) {
+          // WebKit normally propagates scrollIntoView into parent documents. Keep the inner
+          // target's alignment when it is already visible, even in a viewport-sized frame.
+          frame.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+        }
+      }
+      // Map viewport points through the iframe content box, including borders and scaling.
+      function framePoint(frame, x, y) {
+        const view = frame.ownerDocument.defaultView;
+        for (let node = frame; node; node = composedParent(node)) {
+          const style = view.getComputedStyle(node);
+          const m = new DOMMatrix(style.transform === 'none' ? undefined : style.transform);
+          const scale = (style.scale || 'none').split(' ');
+          if (!m.is2D || m.b || m.c || m.a <= 0 || m.d <= 0 ||
+              (style.rotate && style.rotate !== 'none') || style.perspective !== 'none' ||
+              scale.some(part => parseFloat(part) <= 0)) {
+            throw new Error('The frame has a transform that prevents a reliable mouse click. Use handoff or force: true for a scripted click.');
+          }
+        }
+        const r = frame.getBoundingClientRect(), style = view.getComputedStyle(frame);
+        return [
+          r.left + (frame.clientLeft + (parseFloat(style.paddingLeft) || 0) + x) * r.width / frame.offsetWidth,
+          r.top + (frame.clientTop + (parseFloat(style.paddingTop) || 0) + y) * r.height / frame.offsetHeight,
+        ];
+      }
+      // Click events do not bubble across document boundaries. Listen in the target window
+      // and in its ancestors so a late overlay is reported as a miss.
+      function watchClick(el, handler) {
+        const controller = new AbortController();
+        const bridge = window.webkit.messageHandlers[handler];
+        const receive = e => {
+          const hit = e.composedPath()[0];
+          if (hit?.nodeType !== 1) return;
+          const matches = P.reachable(el) && matchesClickTarget(el, hit);
+          if (e.isTrusted) controller.abort();
+          if (matches || e.isTrusted) {
+            bridge?.postMessage(matches ? { trusted: e.isTrusted } : { unexpected: describe(hit) });
+          }
+        };
+        for (let doc = el.ownerDocument; doc; doc = P.parentFrame(doc)?.ownerDocument) {
+          doc.defaultView.addEventListener('click', receive, { capture: true, signal: controller.signal });
+        }
+        setTimeout(() => controller.abort(), 2000);
+      }
       function locate(spec, handler) {
         const el = find(Object.assign({ clickable: true }, spec));
-        el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
-        const r = el.getBoundingClientRect();
         const out = { element: describe(el), ref: P.ref(el), width: window.innerWidth };
+        if (P.frameElement(el)) {
+          throw new Error('Target a control inside the frame instead of its outer element. ' + P.boundaryHelp);
+        }
+        if (!handler) return out;
         if (!visible(el)) { out.hidden = true; return out; }
         if (el.matches(':disabled, [aria-disabled="true"]') || el.control?.matches(':disabled')) {
           out.disabled = true;
           return out;
         }
-        out.frame = el.matches('iframe, frame');
-        out.x = r.left + r.width / 2;
-        out.y = r.top + r.height / 2;
-        const hit = document.elementFromPoint(out.x, out.y);
-        if (!hit) out.outside = true;
-        else if (!matchesClickTarget(el, hit)) {
-          const control = hit.closest(CLICKABLE);
-          const name = P.nameOf(el);
-          if (el.closest('[aria-hidden="true"]') && name && control && visible(control) &&
-              !control.closest('[aria-hidden="true"]') && P.nameOf(control) === name) {
-            out.covered = describe(control);
-            out.recoveryRef = P.ref(control);
-          } else {
-            out.covered = describe(hit);
+        scrollTo(el);
+        if (!P.reachable(el)) throw new Error('The element left the page after scrolling. Take a new snapshot.');
+        const r = el.getBoundingClientRect();
+        let x = r.left + r.width / 2, y = r.top + r.height / 2;
+        let doc = el.ownerDocument, expected = el;
+        const hit = hitAt(doc, x, y);
+        for (;;) {
+          const actual = hitAt(doc, x, y);
+          if (!actual) { out.outside = true; return out; }
+          if (expected === el ? !matchesClickTarget(el, actual) : actual !== expected) {
+            const control = actual.closest(CLICKABLE);
+            const name = P.nameOf(el);
+            if (el.closest('[aria-hidden="true"]') && name && control && visible(control) &&
+                !control.closest('[aria-hidden="true"]') && P.nameOf(control) === name) {
+              out.covered = describe(control);
+              out.recoveryRef = P.ref(control);
+            } else {
+              out.covered = describe(actual);
+            }
+            return out;
           }
+          const frame = P.parentFrame(doc);
+          if (!frame) break;
+          [x, y] = framePoint(frame, x, y);
+          doc = frame.ownerDocument;
+          expected = frame;
         }
-        else if (handler && opensMenu(hit)) {
-          hit.focus();
-          out.menu = describe(hit);
-          out.options = [...hit.options].map(o => o.text.trim()).filter(Boolean).slice(0, 100);
+        const select = hit.closest('select') || (el.control?.matches('select') ? el.control : null);
+        if (select && !select.multiple && select.size <= 1) {
+          select.focus();
+          out.menu = describe(select);
+          out.options = [...select.options].map(o => o.text.trim()).filter(Boolean).slice(0, 100);
           return out;
         }
-        if (handler && !out.outside && !out.covered) pendingClick = { el, handler };
+        out.x = x;
+        out.y = y;
+        watchClick(el, handler);
         return out;
       }
       function scriptClick(ref) {
         const el = P.resolve(ref);
         if (!el) throw new Error('The element left the page');
-        if (el.matches(':disabled')) throw new Error(describe(el) + ' is disabled.');
+        if (el.matches(':disabled, [aria-disabled="true"]') || el.control?.matches(':disabled')) throw new Error(describe(el) + ' is disabled.');
         if (typeof el.click !== 'function') throw new Error(describe(el) + ' cannot be clicked from script.');
         el.click();
       }
 
       // Focuses `spec` for typing; its contents selected unless `append`.
-      function focusField(spec, append) {
+      function activeTarget() {
+        let target = document.activeElement || document.body;
+        while (target) {
+          const next = target.shadowRoot?.activeElement;
+          if (next) { target = next; continue; }
+          if (!P.frameElement(target)) return target;
+          const doc = P.frameDocument(target);
+          if (!doc) throw new Error('Focus is inside an inaccessible frame. ' + P.boundaryHelp);
+          target = doc.activeElement || doc.body;
+        }
+        return document.documentElement;
+      }
+      function selectContents(el, append) {
+        const doc = el.ownerDocument, range = doc.createRange();
+        range.selectNodeContents(el);
+        if (append) range.collapse(false);
+        const selection = doc.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+      }
+      let fill = null;
+      function focusField(spec, append, value = '') {
+        fill = null;
         const el = find(spec);
-        el.scrollIntoView({ block: 'center', behavior: 'instant' });
+        scrollTo(el);
+        if (!P.reachable(el)) throw new Error('The field left the page. Take a new snapshot.');
         const field = el.matches('input, textarea, select') || el.isContentEditable;
         if (!field) throw new Error(describe(el) + ' is not a text field');
-        if (el.disabled || el.readOnly) throw new Error(describe(el) + ' is ' + (el.disabled ? 'disabled' : 'read-only'));
+        if (el.matches(':disabled') || el.readOnly) throw new Error(describe(el) + ' is ' + (el.readOnly ? 'read-only' : 'disabled'));
         el.focus();
         if (el.tagName === 'SELECT') return { element: describe(el), ref: P.ref(el), select: true };
         if (el.isContentEditable) {
-          const range = document.createRange();
-          range.selectNodeContents(el);
-          if (append) range.collapse(false);
-          const sel = getSelection();
-          sel.removeAllRanges();
-          sel.addRange(range);
+          selectContents(el, append);
         } else if (append) {
-          try { el.setSelectionRange(el.value.length, el.value.length); } catch (e) {}
+          try { el.setSelectionRange(el.value.length, el.value.length); } catch (_) {}
         } else {
-          el.select();
+          el.select?.();
         }
-        return { element: describe(el), ref: P.ref(el), focused: document.activeElement === el, before: valueOf(el) };
+        fill = { el, expected: (append ? valueOf(el) : '') + value };
+        return { element: describe(el), ref: P.ref(el), focused: isFocused(el) };
       }
       function valueOf(el) { return el.isContentEditable ? el.innerText : el.value; }
-      function fieldValue(ref) { const el = P.resolve(ref); return el ? valueOf(el) : null; }
-      // When typing did not reach the field: set the value as a framework would see typing.
-      function setValue(ref, value) {
+      function finishFill(ref) {
+        const pending = fill;
+        fill = null;
         const el = P.resolve(ref);
-        if (!el) throw new Error('The field left the page');
+        if (!el || el !== pending?.el) throw new Error('The field left the page. Take a new snapshot.');
+        if (valueOf(el) === pending.expected) return true;
+        const doc = el.ownerDocument;
         el.focus();
         if (el.isContentEditable) {
-          document.execCommand('selectAll');
-          document.execCommand('insertText', false, value);
-          return;
+          selectContents(el, false);
+          doc.execCommand(pending.expected ? 'insertText' : 'delete', false, pending.expected);
+        } else {
+          const { HTMLTextAreaElement, HTMLInputElement, Event } = doc.defaultView;
+          const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+          Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, pending.expected);
+          el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
         }
-        const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-        Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
-        el.dispatchEvent(new Event('input', { bubbles: true }));
-        el.dispatchEvent(new Event('change', { bubbles: true }));
+        return false;
       }
       function selectOption(ref, value) {
         const el = P.resolve(ref);
+        if (!el?.matches('select')) throw new Error('The select left the page. Take a new snapshot.');
+        const { Event } = el.ownerDocument.defaultView;
         const option = [...el.options].find(o => o.value === value || o.label.trim() === value || o.text.trim() === value);
         if (!option) throw new Error('No option ' + JSON.stringify(value) + '. Options: ' + [...el.options].map(o => o.text.trim()).join(', '));
         el.value = option.value;
-        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
         el.dispatchEvent(new Event('change', { bubbles: true }));
         return option.text.trim();
       }
@@ -353,25 +446,35 @@ enum AgentInputScript {
       let upload = null;
       function fileInput(spec, frameSelector) {
         upload = null;
-        const frame = frameSelector ? document.querySelector(frameSelector) : null;
-        if (frameSelector && !frame?.matches('iframe')) throw new Error('No iframe matches ' + frameSelector);
-        const doc = frame ? frame.contentDocument : document;
-        if (!doc) throw new Error('The iframe is not accessible from this page. Pick a same-origin iframe.');
+        const frame = frameSelector ? P.matches(frameSelector).next().value : null;
+        if (frameSelector && (!frame || !P.frameElement(frame))) throw new Error('No iframe matches ' + frameSelector + '. ' + P.boundaryHelp);
+        const doc = frame ? P.frameDocument(frame) : document;
+        if (!doc) throw new Error('The iframe is not accessible from this page. Pick a same-origin iframe or use handoff.');
         const el = find(spec, doc);
         const isFile = e => e?.matches('input[type=file]');
         // The input, its label (or text inside the label), or an element around exactly one input.
-        const labelled = el.closest('label')?.control, inside = el.querySelectorAll('input[type=file]');
-        const input = isFile(el) ? el : isFile(labelled) ? labelled : inside.length === 1 ? inside[0] : null;
+        let label = el;
+        while (label && !label.matches('label')) label = composedParent(label);
+        function* containedFiles(node) {
+          for (const child of P.composedChildren(node)) {
+            if (child.nodeType !== 1) continue;
+            if (isFile(child)) yield child;
+            else yield* containedFiles(child);
+          }
+        }
+        const labelled = label?.control;
+        const inside = containedFiles(el);
+        const first = isFile(el) || isFile(labelled) ? null : inside.next().value;
+        const input = isFile(el) ? el : isFile(labelled) ? labelled : first && inside.next().done ? first : null;
         if (!input) return { element: describe(el) };
-        if (input.disabled) throw new Error(describe(input) + ' is disabled.');
-        const watch = upload = { input, frame, changed: false, files: [], before: JSON.stringify(listed(input)) };
+        if (input.matches(':disabled')) throw new Error(describe(input) + ' is disabled.');
+        const watch = upload = { input, changed: false, files: [], before: JSON.stringify(listed(input)) };
         input.addEventListener('change', () => { watch.changed = true; watch.files = listed(input); }, { capture: true, once: true });
         return { element: describe(input), ref: P.ref(input), multiple: input.multiple };
       }
       function uploadTarget(ref) {
         const el = P.resolve(ref);
-        if (el && el === upload?.input && (!upload.frame ||
-            (upload.frame.isConnected && upload.frame.contentDocument === el.ownerDocument))) return el;
+        if (el && el === upload?.input) return el;
         throw new Error('The file input left the page.');
       }
       function clickFileInput(ref) {
@@ -380,8 +483,7 @@ enum AgentInputScript {
       }
       function attachedFiles() {
         if (!upload) return null;
-        if (!upload.changed && upload.frame && (!upload.frame.isConnected ||
-            upload.frame.contentDocument !== upload.input.ownerDocument)) return null;
+        if (!upload.changed && !P.reachable(upload.input)) return { stale: true };
         const files = upload.changed ? upload.files : listed(upload.input);
         // Picking the files an input already holds changes nothing, so WebKit sends no event.
         return { changed: upload.changed, files, same: !upload.changed && JSON.stringify(files) === upload.before };
@@ -410,22 +512,41 @@ enum AgentInputScript {
         PageUp: [0, -0.9], ' ': [0, 0.9], Home: [0, -1e9], End: [0, 1e9] };
       function keyEvent(type, target, key, mods) {
         const code = CODES[key] || (key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0);
-        const e = new KeyboardEvent(type, { key, code: key.length === 1 ? (/[a-z]/i.test(key) ? 'Key' + key.toUpperCase() : '') : key,
+        const e = new target.ownerDocument.defaultView.KeyboardEvent(type, { key, code: key.length === 1 ? (/[a-z]/i.test(key) ? 'Key' + key.toUpperCase() : '') : key,
           keyCode: code, which: code, charCode: type === 'keypress' ? key.charCodeAt(0) : 0,
           shiftKey: mods.shift, ctrlKey: mods.control, altKey: mods.alt, metaKey: mods.meta, bubbles: true, cancelable: true, composed: true });
         return target.dispatchEvent(e);
       }
       function tabbables() {
-        return [...document.querySelectorAll('a[href], button, input, select, textarea, [tabindex], [contenteditable=""], [contenteditable="true"]')]
-          .filter(el => el.tabIndex >= 0 && !el.disabled && visible(el) && !(el.type === 'hidden'));
+        const all = [];
+        const selector = 'a[href], button, input, select, textarea, [tabindex], [contenteditable=""], [contenteditable="true"]';
+        function walk(el) {
+          if (el.nodeType !== 1) return;
+          if (P.frameElement(el)) {
+            const body = P.frameDocument(el)?.body;
+            if (body && visible(el)) walk(body);
+            return;
+          }
+          if (el.matches(selector) && el.tabIndex >= 0 && !el.matches(':disabled') && visible(el)) all.push(el);
+          for (const child of P.composedChildren(el)) walk(child);
+        }
+        walk(document.body || document.documentElement);
+        return all;
       }
       function editable(el) {
         return el && (el.isContentEditable || el.tagName === 'TEXTAREA' ||
           (el.tagName === 'INPUT' && !['checkbox', 'radio', 'submit', 'button', 'reset', 'file', 'image', 'range', 'color'].includes(el.type)));
       }
       function keyDown(spec, key, mods) {
-        if (spec.ref || spec.selector) find(spec).focus();
-        const target = document.activeElement || document.body;
+        const named = spec.ref || spec.selector ? find(spec) : null;
+        if (named) {
+          if (P.frameElement(named)) throw new Error('Target a control inside the frame. ' + P.boundaryHelp);
+          scrollTo(named);
+          if (!P.reachable(named)) throw new Error('The element left the page. Take a new snapshot.');
+          named.focus();
+        }
+        const target = named || activeTarget();
+        const view = target.ownerDocument.defaultView;
         const proceed = keyEvent('keydown', target, key, mods);
         const printable = key.length === 1 && !mods.meta && !mods.control;
         if (proceed && (printable || key === 'Enter')) keyEvent('keypress', target, printable ? key : '\\r', mods);
@@ -433,17 +554,19 @@ enum AgentInputScript {
         if (!proceed) return out;
         const tag = target.tagName;
         if (mods.meta || mods.control) {
-          if (key.toLowerCase() === 'a') out.command = 'selectAll:';
+          if (key.toLowerCase() === 'a' && isFocused(target)) out.command = 'selectAll:';
           return out;
         }
         if (printable) {
           if (key === ' ' && (tag === 'BUTTON' || (tag === 'INPUT' && ['checkbox', 'radio', 'button', 'submit'].includes(target.type)))) target.click();
-          else if (editable(target)) out.text = key;
-          else if (key === ' ') scrollBy(0, (mods.shift ? -1 : 1) * innerHeight * 0.9);
+          else if (editable(target) && isFocused(target)) out.text = key;
+          else if (key === ' ') view.scrollBy(0, (mods.shift ? -1 : 1) * view.innerHeight * 0.9);
           return out;
         }
         if (key === 'Enter') {
-          if (tag === 'TEXTAREA' || target.isContentEditable) out.command = 'insertNewline:';
+          if (tag === 'TEXTAREA' || target.isContentEditable) {
+            if (isFocused(target)) out.command = 'insertNewline:';
+          }
           else if (tag === 'INPUT' && target.form && editable(target)) target.form.requestSubmit();
           else if (tag === 'A' || tag === 'BUTTON' || tag === 'SUMMARY' || (tag === 'INPUT' && ['submit', 'button', 'checkbox', 'radio'].includes(target.type))) target.click();
           return out;
@@ -455,40 +578,47 @@ enum AgentInputScript {
           if (next) { next.focus(); out.focused = describe(next); }
           return out;
         }
-        if (editable(target) && EDIT[key]) { out.command = EDIT[key]; return out; }
+        if (editable(target) && EDIT[key]) { if (isFocused(target)) out.command = EDIT[key]; return out; }
         const scroll = SCROLL[key];
         if (scroll) {
           const [dx, dy] = scroll;
-          scrollBy(Math.abs(dx) < 1 ? dx * innerWidth : dx, Math.abs(dy) < 1 ? dy * innerHeight : dy);
+          view.scrollBy(Math.abs(dx) < 1 ? dx * view.innerWidth : dx, Math.abs(dy) < 1 ? dy * view.innerHeight : dy);
         }
         return out;
       }
-      function keyUp(key, mods) { keyEvent('keyup', document.activeElement || document.body, key, mods); }
+      function keyUp(key, mods) { keyEvent('keyup', activeTarget(), key, mods); }
+
+      function isFocused(el) {
+        const root = el.getRootNode();
+        if (root.activeElement !== el) return false;
+        const outer = root.host || P.parentFrame(root);
+        return !outer || isFocused(outer);
+      }
 
       // What expect checks on the first element matching `spec` (the body when it names none).
       function probe(spec) {
         let all;
         if (spec.ref) { const el = P.resolve(spec.ref); all = el ? [el] : []; }
-        else if (spec.selector) all = [...document.querySelectorAll(spec.selector)];
+        else if (spec.selector) all = [...P.matches(spec.selector)];
         else all = document.body ? [document.body] : [];
         const el = all[0];
-        if (!el) return { count: 0, visible: false };
+        if (!el) return { count: 0, visible: false, boundaryHelp: P.boundaryHelp };
         const sensitive = P.sensitive(el);
         const value = valueOf(el);
         return {
           count: all.length,
           element: describe(el),
           visible: visible(el),
-          enabled: !el.disabled && el.getAttribute('aria-disabled') !== 'true',
+          enabled: !el.matches(':disabled') && el.getAttribute('aria-disabled') !== 'true',
           checked: el.checked === true || el.getAttribute('aria-checked') === 'true',
-          focused: document.activeElement === el,
+          focused: isFocused(el),
           text: sensitive ? null : (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 5000),
           sensitive, filled: typeof value === 'string' && value.length > 0,
           value: !sensitive && typeof value === 'string' ? value : null,
         };
       }
 
-      window.__nookAgent = { find, describe, locate, scriptClick, focusField, fieldValue, setValue, selectOption,
+      window.__nookAgent = { find, describe, locate, scriptClick, focusField, finishFill, selectOption,
         fileInput, clickFileInput, attachedFiles, setFiles, keyDown, keyUp, probe };
     })();
     """

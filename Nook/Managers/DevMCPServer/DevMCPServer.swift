@@ -355,7 +355,7 @@ final class DevMCPServer {
         ),
         AIToolDefinition(
             name: "snapshot",
-            description: "Accessibility outline of the selected tab under a CSS selector (the body when omitted): one line per role with its name, state and ref, generic wrappers flattened, hidden content left out. Pass a ref to clickElement, fill or press; it names that element for as long as the page lives. A repeat call for the same page and selector returns only the lines that changed; pass full: true for the whole outline. maxNodes defaults to 300, maxDepth to 12.",
+            description: "Accessibility outline of the selected tab under a CSS selector (the body when omitted): one line per role with its name, state and ref, generic wrappers flattened and hidden content left out. Includes nested same-origin frames and open shadow roots. Pass a ref to clickElement, fill, press, expect or uploadFile. It names the same element while it stays in the page. Use handoff for controls inside inaccessible frames or closed shadow roots. A repeat call for the same page and selector returns only the lines that changed; pass full: true for the whole outline. maxNodes defaults to 300, maxDepth to 12.",
             parameters: ["type": "object", "properties": [
                 "selector": ["type": "string"], "full": ["type": "boolean"],
                 "maxNodes": ["type": "integer"], "maxDepth": ["type": "integer"],
@@ -793,7 +793,7 @@ final class DevMCPServer {
                 let maxNodes = (args["maxNodes"] as? NSNumber).flatMap(Self.wholeNumber).map { min(max($0, 1), 2_000) } ?? 300
                 let maxDepth = (args["maxDepth"] as? NSNumber).flatMap(Self.wholeNumber).map { min(max($0, 1), 40) } ?? 12
                 guard let outline = try await session.devSnapshot(selector, maxDepth: maxDepth, maxNodes: maxNodes) else {
-                    return text(session.devCapture == nil ? "Developer Mode is off." : "Nothing matches \(selector).", error: true)
+                    return text(session.devCapture == nil ? "Developer Mode is off." : "Nothing matches \(selector). If it is inside an inaccessible frame or a closed shadow root, use handoff.", error: true)
                 }
                 let key = "\(session.itemID)|\(session.url.absoluteString)|\(selector)"
                 defer { snapshots[key] = outline }
