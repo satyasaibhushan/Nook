@@ -19,13 +19,67 @@
 import AppKit
 import WebKit
 
+/// State of work on a single tab. A completed input still needs a separate outcome check.
+public enum AgentExecutionState: String {
+    case idle, running, pausedByUser, waitingForUser, waitingForPage, completed, cancelled, failed
+}
+
 extension PageSession {
+    public var agentExecutionState: AgentExecutionState {
+        if controller?.agentCaller(owning: itemID)?.handoffs[itemID] != nil {
+            return personPausedInput ? .pausedByUser : .waitingForUser
+        }
+        if agentInputInProgress { return .running }
+        if isLoading || agentWaitCount > 0 { return .waitingForPage }
+        return lastAgentInput
+    }
+
+    /// Nook delivers agent clicks straight to WebKit, bypassing the person's event handlers.
+    public func personTookControl() {
+        guard isAgentPage, let controller, let caller = controller.agentCaller(owning: itemID),
+              caller.handoffs[itemID] == nil else { return }
+        controller.setAgentHandoff(itemID, of: caller, reason: "The person took control of this tab.")
+        personPausedInput = true
+    }
+
+    func handoffChanged(toPerson: Bool) {
+        personPausedInput = false
+        guard toPerson else { return }
+        agentFileChooser = nil
+        agentAcceptsDialogs = false
+        if agentInputInProgress { interruptedAgentInput = true }
+    }
+
+    public func requireAgentControl() throws {
+        try Task.checkCancellation()
+        guard !interruptedAgentInput, controller?.agentCaller(owning: itemID)?.handoffs[itemID] == nil else {
+            throw AgentInputError.page("Input paused for the person. Wait for them to finish, then inspect the tab again.")
+        }
+    }
+
+    public func beginAgentInput() throws {
+        try requireAgentControl()
+        guard !agentInputInProgress else { throw AgentInputError.page("Another action is running in this tab.") }
+        agentInputInProgress = true
+    }
+
+    public func endAgentInput(succeeded: Bool) {
+        lastAgentInput = interruptedAgentInput || Task.isCancelled ? .cancelled : (succeeded ? .completed : .failed)
+        agentInputInProgress = false
+        interruptedAgentInput = false
+    }
+
+    public func agentInputScript(_ body: String, arguments: [String: Any] = [:]) async throws -> Any? {
+        try requireAgentControl()
+        return try await agentScript(body, arguments: arguments)
+    }
+
     /// Runs `body` as an async function in the picker's world with `__nookAgent` installed.
     public func agentScript(_ body: String, arguments: [String: Any] = [:]) async throws -> Any? {
         guard let webView else { throw AgentInputError.noPage }
         do {
             return try await webView.callAsyncJavaScript(
-                DevPickerScript.source + AgentInputScript.source + "\n" + body,
+                DevPickerScript.source + AgentInputScript.source + "\n" + AgentSequenceScript.source + "\n" + body,
                 arguments: arguments, in: nil, contentWorld: DevPickerScript.world)
         } catch {
             // The script's own errors say what was wrong with the target; pass them on as they are.
@@ -50,14 +104,14 @@ extension PageSession {
             if !force { contentController.removeScriptMessageHandler(forName: handler, contentWorld: world) }
         }
 
-        guard let spot = try await agentScript("return __nookAgent.locate(spec, handler)",
+        guard let spot = try await agentInputScript("return __nookAgent.locate(spec, handler)",
                                               arguments: ["spec": spec, "handler": handler]) as? [String: Any],
               let element = spot["element"] as? String, let ref = spot["ref"] as? String else {
             throw AgentInputError.page("Could not find the element.")
         }
         try Task.checkCancellation()
         if force {
-            _ = try await agentScript("__nookAgent.scriptClick(ref)", arguments: ["ref": ref])
+            _ = try await agentInputScript("__nookAgent.scriptClick(ref)", arguments: ["ref": ref])
             return "Clicked \(element) from script (force)."
         }
         if spot["disabled"] as? Bool == true {
@@ -101,6 +155,7 @@ extension PageSession {
     /// A left click at `point`, in CSS pixels of the viewport, sent straight to the page's view.
     /// `cssWidth` is the viewport's width in CSS pixels, which scales the point for zoom.
     public func agentClick(at point: CGPoint, cssWidth: Double) throws {
+        try requireAgentControl()
         guard let view = webView, let window = view.window, cssWidth > 0 else { throw AgentInputError.noPage }
         let scale = view.bounds.width / cssWidth
         let local = CGPoint(x: point.x * scale, y: view.isFlipped ? point.y * scale : view.bounds.height - point.y * scale)
@@ -135,12 +190,14 @@ extension PageSession {
 
     /// Types `text` at the page's focused element, as the keyboard's text input would.
     public func agentInsertText(_ text: String) throws {
+        try requireAgentControl()
         guard let view = webView else { throw AgentInputError.noPage }
         view.insertText(text)
     }
 
     /// Runs an editing command such as `insertNewline:` or `deleteBackward:` on the focused element.
     public func agentEditCommand(_ selector: String) throws {
+        try requireAgentControl()
         guard let view = webView else { throw AgentInputError.noPage }
         view.doCommand(by: NSSelectorFromString(selector))
     }
@@ -402,9 +459,16 @@ enum AgentInputScript {
         selection.addRange(range);
       }
       let fill = null;
-      function focusField(spec, append, value = '') {
+      function focusField(spec, append, value = '', sequenceID = null) {
         fill = null;
         const el = find(spec);
+        if (sequenceID) {
+          window.__nookSequence.requireLocal(el, 'fill', sequenceID);
+          if (!visible(el)) throw new Error('Sequence field is hidden.');
+          const info = { element: describe(el), ref: P.ref(el), select: el.tagName === 'SELECT' };
+          if (!info.select) fill = { el, expected: value };
+          return info;
+        }
         scrollTo(el);
         if (!P.reachable(el)) throw new Error('The field left the page. Take a new snapshot.');
         const field = el.matches('input, textarea, select') || el.isContentEditable;
@@ -423,14 +487,15 @@ enum AgentInputScript {
         return { element: describe(el), ref: P.ref(el), focused: isFocused(el) };
       }
       function valueOf(el) { return el.isContentEditable ? el.innerText : el.value; }
-      function finishFill(ref) {
+      function finishFill(ref, sequenceID = null) {
         const pending = fill;
         fill = null;
         const el = P.resolve(ref);
         if (!el || el !== pending?.el) throw new Error('The field left the page. Take a new snapshot.');
+        if (sequenceID) window.__nookSequence.requireLocal(el, 'fill', sequenceID);
         if (valueOf(el) === pending.expected) return true;
         const doc = el.ownerDocument;
-        el.focus();
+        if (!sequenceID) el.focus();
         if (el.isContentEditable) {
           selectContents(el, false);
           doc.execCommand(pending.expected ? 'insertText' : 'delete', false, pending.expected);
@@ -441,17 +506,21 @@ enum AgentInputScript {
           el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
           el.dispatchEvent(new Event('change', { bubbles: true }));
         }
+        if (sequenceID && valueOf(el) !== pending.expected) throw new Error('The field did not retain the sequence value.');
         return false;
       }
-      function selectOption(ref, value) {
+      function selectOption(ref, value, sequenceID = null) {
         const el = P.resolve(ref);
+        if (sequenceID && el) window.__nookSequence.requireLocal(el, 'fill', sequenceID);
         if (!el?.matches('select')) throw new Error('The select left the page. Take a new snapshot.');
         const { Event } = el.ownerDocument.defaultView;
         const option = [...el.options].find(o => o.value === value || o.label.trim() === value || o.text.trim() === value);
         if (!option) throw new Error('No option ' + JSON.stringify(value) + '. Options: ' + [...el.options].map(o => o.text.trim()).join(', '));
+        if (sequenceID && option.matches(':disabled')) throw new Error('The option is disabled.');
         el.value = option.value;
         el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
         el.dispatchEvent(new Event('change', { bubbles: true }));
+        if (sequenceID && el.value !== option.value) throw new Error('The select did not retain the sequence value.');
         return option.text.trim();
       }
 

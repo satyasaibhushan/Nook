@@ -211,6 +211,7 @@ extension TabsController {
 
     /// Hands `itemID` to the person, or takes it back with a nil `reason`.
     public func setAgentHandoff(_ itemID: UUID, of caller: AgentCaller, reason: String?) {
+        session(for: itemID)?.handoffChanged(toPerson: reason != nil)
         caller.handoffs[itemID] = reason
     }
 

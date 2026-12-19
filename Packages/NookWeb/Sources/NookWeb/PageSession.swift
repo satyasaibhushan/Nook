@@ -261,6 +261,12 @@ public final class PageSession: NSObject, Identifiable {
         agentDialogs.append((agentDialogCount + 1, String(text.prefix(300))))
         if agentDialogs.count > 20 { agentDialogs.removeFirst() }
     }
+    @ObservationIgnored var agentInputInProgress = false
+    @ObservationIgnored var interruptedAgentInput = false
+    @ObservationIgnored var personPausedInput = false
+    @ObservationIgnored var lastAgentInput: AgentExecutionState = .idle
+    @ObservationIgnored public var agentWaitCount = 0
+
     /// Whether an agent page's confirm and prompt are accepted; an agent sets it around one action.
     @ObservationIgnored public var agentAcceptsDialogs = false
     /// Answers the next file chooser this page opens in place of a panel, told whether the input

@@ -109,7 +109,7 @@ extension DevMCPServer {
         return try result.get()
     }
 
-    private static func targetSpec(_ args: [String: Any]) -> [String: String] {
+    static func targetSpec(_ args: [String: Any]) -> [String: String] {
         var spec: [String: String] = [:]
         for key in ["ref", "selector", "text"] {
             if let v = args[key] as? String, !v.isEmpty { spec[key] = v }
@@ -119,29 +119,33 @@ extension DevMCPServer {
 
     // MARK: Fill
 
-    private func fill(_ session: PageSession, spec: [String: String], _ args: [String: Any]) async throws -> String {
+    func fill(_ session: PageSession, spec: [String: String], _ args: [String: Any],
+              sequenceID: String? = nil, check: (() throws -> Void)? = nil) async throws -> String {
         guard spec["ref"] != nil || spec["selector"] != nil else { throw ActionError("Pass ref or selector.") }
         guard let value = args["value"] as? String else { throw ActionError("Pass value.") }
         let append = args["append"] as? Bool == true
-        guard let field = try await session.agentScript("return __nookAgent.focusField(spec, append, value)",
-                                                        arguments: ["spec": spec, "append": append, "value": value]) as? [String: Any],
+        let sequenceArgument: Any = sequenceID.map { $0 as Any } ?? NSNull()
+        guard let field = try await session.agentInputScript("return __nookAgent.focusField(spec, append, value, sequenceID)",
+                                                        arguments: ["spec": spec, "append": append, "value": value,
+                                                                    "sequenceID": sequenceArgument]) as? [String: Any],
               let element = field["element"] as? String, let ref = field["ref"] as? String else {
             throw ActionError("Could not focus the field.")
         }
+        try check?()
         var did: String
         if field["select"] as? Bool == true {
-            let chosen = try await session.agentScript("return __nookAgent.selectOption(ref, value)",
-                                                       arguments: ["ref": ref, "value": value]) as? String ?? value
+            let chosen = try await session.agentInputScript("return __nookAgent.selectOption(ref, value, sequenceID)",
+                                                       arguments: ["ref": ref, "value": value, "sequenceID": sequenceArgument]) as? String ?? value
             did = "Chose \"\(chosen)\" in \(element)."
         } else {
-            if field["focused"] as? Bool == true {
+            if sequenceID == nil, field["focused"] as? Bool == true {
                 if value.isEmpty {
                     if !append { try session.agentEditCommand("deleteBackward:") }
                 } else {
                     try session.agentInsertText(value)
                 }
             }
-            let typed = try await session.agentScript("return __nookAgent.finishFill(ref)", arguments: ["ref": ref]) as? Bool
+            let typed = try await session.agentInputScript("return __nookAgent.finishFill(ref, sequenceID)", arguments: ["ref": ref, "sequenceID": sequenceArgument]) as? Bool
             did = typed == true ? "Filled \(element)." : "Filled \(element) from script: typing did not reach it."
         }
         if args["submit"] as? Bool == true {
@@ -166,6 +170,7 @@ extension DevMCPServer {
         }
         var taken: [URL]?
         func armChooser() throws {
+            try session.requireAgentControl()
             guard session.agentFileChooser == nil else {
                 throw ActionError("This tab is already waiting for an upload chooser.")
             }
@@ -193,7 +198,7 @@ extension DevMCPServer {
                 + (left > 0 ? "; it takes one file, so \(left) were left out." : ".")
         }
 
-        guard let target = try await session.agentScript("return __nookAgent.fileInput(spec, frame)", arguments: ["spec": spec, "frame": frame]) as? [String: Any],
+        guard let target = try await session.agentInputScript("return __nookAgent.fileInput(spec, frame)", arguments: ["spec": spec, "frame": frame]) as? [String: Any],
               let element = target["element"] as? String else {
             throw ActionError("Could not find the element.")
         }
@@ -206,7 +211,7 @@ extension DevMCPServer {
         try armChooser()
         var chooserArmed = true
         defer { if chooserArmed && taken == nil { session.agentFileChooser = nil } }
-        _ = try await session.agentScript("__nookAgent.clickFileInput(ref)", arguments: ["ref": ref])
+        _ = try await session.agentInputScript("__nookAgent.clickFileInput(ref)", arguments: ["ref": ref])
         var how = ""
         if try await !chooserAnswered(within: 2) {
             // The page kept the click from opening a chooser: hand the input the bytes instead.
@@ -218,7 +223,7 @@ extension DevMCPServer {
                         "type": UTType(filenameExtension: $0.pathExtension)?.preferredMIMEType ?? "application/octet-stream",
                         "modified": (modified.timeIntervalSince1970 * 1000).rounded()]
             }
-            _ = try await session.agentScript("__nookAgent.setFiles(ref, files)", arguments: ["ref": ref, "files": payload])
+            _ = try await session.agentInputScript("__nookAgent.setFiles(ref, files)", arguments: ["ref": ref, "files": payload])
             how = " from script (the input opened no file chooser)"
         }
 
@@ -256,12 +261,12 @@ extension DevMCPServer {
         guard let (key, mods) = Self.parseKey(combo) else {
             throw ActionError("Unknown key \(combo). Use Enter, Tab, Escape, Backspace, Delete, Space, arrows, Home, End, PageUp, PageDown or one character, with Shift+, Control+, Alt+ or Meta+ in front.")
         }
-        let down = try await session.agentScript("return __nookAgent.keyDown(spec, key, mods)",
+        let down = try await session.agentInputScript("return __nookAgent.keyDown(spec, key, mods)",
                                                  arguments: ["spec": spec, "key": key, "mods": mods]) as? [String: Any] ?? [:]
         if let command = down["command"] as? String { try session.agentEditCommand(command) }
         if let typed = down["text"] as? String { try session.agentInsertText(typed) }
         // The key may have started a navigation; the old page then has no keyup to see.
-        _ = try? await session.agentScript("__nookAgent.keyUp(key, mods)", arguments: ["key": key, "mods": mods])
+        _ = try? await session.agentInputScript("__nookAgent.keyUp(key, mods)", arguments: ["key": key, "mods": mods])
         var did = "Pressed \(combo) at \(down["target"] as? String ?? "the page")"
         if down["prevented"] as? Bool == true { did += "; the page handled it itself" }
         if let focused = down["focused"] as? String { did += "; focus moved to \(focused)" }
@@ -295,7 +300,8 @@ extension DevMCPServer {
 
     // MARK: Expect
 
-    func expect(_ args: [String: Any], session: PageSession) async -> [String: Any] {
+    func expect(_ args: [String: Any], session: PageSession, sequenceID: String? = nil,
+                check: (() throws -> Void)? = nil) async -> [String: Any] {
         let exact = args["exact"] as? Bool == true
         let spec = Self.targetSpec(args.filter { $0.key != "text" })
         let state = args["state"] as? String
@@ -320,6 +326,8 @@ extension DevMCPServer {
         var failures: [String] = []
         repeat {
             if Task.isCancelled { return text("Expectation cancelled.", error: true) }
+            do { try check?() }
+            catch { return text("Sequence page changed.", error: true) }
             failures = []
             let url = session.webView?.url?.absoluteString ?? session.url.absoluteString
             let title = session.webView?.title ?? session.title
@@ -327,7 +335,12 @@ extension DevMCPServer {
             if let wantTitle, !matches(title, wantTitle) { failures.append("title is \"\(title)\"") }
             if probes {
                 // Throws while a navigation swaps the document; the next round reads the new one.
-                let probe = (try? await session.agentScript("return __nookAgent.probe(spec)", arguments: ["spec": spec])) as? [String: Any]
+                let probeBody = sequenceID == nil ? "return __nookAgent.probe(spec)"
+                    : "__nookSequence.preflight(spec, 'expect', sequenceID); return __nookAgent.probe(spec)"
+                var probeArgs: [String: Any] = ["spec": spec]
+                if let sequenceID { probeArgs["sequenceID"] = sequenceID }
+                let probe = (try? await session.agentScript(probeBody, arguments: probeArgs)) as? [String: Any]
+                if sequenceID != nil, probe == nil { return text("Sequence target unavailable.", error: true) }
                 if let probe {
                     if wantValue != nil, probe["sensitive"] as? Bool == true {
                         return text("Cannot check a sensitive value. Use state: filled.", error: true)

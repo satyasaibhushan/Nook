@@ -45,6 +45,19 @@ struct DevMCPReceiptsCheck {
         let restarted = try await reopened.lookup(rejected.id, workspace: workspace)
         precondition(restarted?.outcome == .failed)
 
+        let sequence = DevMCPReceipt(id: UUID(), workspace: workspace, tab: tab, action: "sequence", created: Date())
+        _ = try await store.reserve(sequence)
+        _ = try await store.record(sequence, evidence: .sequenceRunning,
+                                   progress: .init(completed: 0, inFlight: 1, reason: nil))
+        _ = try await store.record(sequence, evidence: .sequenceRunning,
+                                   progress: .init(completed: 1, inFlight: 2, reason: nil))
+        let replay = try await reopened.reserve(sequence)
+        precondition(!replay.inserted && replay.0.response["completedSteps"] == "1")
+        precondition(replay.0.response["inFlightStep"] == "2")
+        let stopped = try await store.record(sequence, evidence: .sequenceStopped,
+                                             progress: .init(completed: 1, inFlight: 2, reason: "pageChanged"))
+        precondition(stopped.outcome == .pending && stopped.response["stopReason"] == "pageChanged")
+
         let extra = DevMCPReceipt(id: UUID(), workspace: other, tab: tab, action: "press", created: Date())
         async let one = store.reserve(extra)
         async let two = reopened.reserve(extra)

@@ -7,6 +7,7 @@ struct DevMCPReceipt: Codable, Sendable {
     enum Outcome: String, Codable { case pending, verified, failed }
     enum Evidence: String, Codable {
         case reserved, actionReturned, dispatchUncertain, preflightFailed, expectationPassed, expectationUnmet
+        case sequenceRunning, sequenceCompleted, sequenceStopped
     }
 
     let id: UUID
@@ -17,8 +18,22 @@ struct DevMCPReceipt: Codable, Sendable {
     var outcome: Outcome = .pending
     var evidence: Evidence = .reserved
 
+    struct Progress: Codable, Equatable {
+        let completed: Int
+        let inFlight: Int?
+        let reason: String?
+    }
+
+    var progress: Progress? = nil
+
     var response: [String: String] {
-        ["actionId": id.uuidString, "action": action, "outcome": outcome.rawValue, "evidence": evidence.rawValue]
+        var fields = ["actionId": id.uuidString, "action": action, "outcome": outcome.rawValue, "evidence": evidence.rawValue]
+        if let progress {
+            fields["completedSteps"] = String(progress.completed)
+            fields["inFlightStep"] = progress.inFlight.map { String($0) }
+            fields["stopReason"] = progress.reason
+        }
+        return fields
     }
 }
 
@@ -48,13 +63,14 @@ actor DevMCPReceipts {
         }
     }
 
-    func record(_ receipt: DevMCPReceipt, evidence: DevMCPReceipt.Evidence, now: Date = Date()) throws -> DevMCPReceipt {
+    func record(_ receipt: DevMCPReceipt, evidence: DevMCPReceipt.Evidence, progress: DevMCPReceipt.Progress? = nil, now: Date = Date()) throws -> DevMCPReceipt {
         try access(receipt.id, workspace: receipt.workspace, now: now) { row in
             guard var current = row, current.created == receipt.created else { throw StoreError.missing }
             guard current.outcome == .pending else { return current }
             current.evidence = evidence
-            if evidence == .expectationPassed { current.outcome = .verified }
-            if evidence == .preflightFailed { current.outcome = .failed }
+            current.progress = progress
+            if evidence == .expectationPassed || evidence == .sequenceCompleted { current.outcome = .verified }
+            if evidence == .preflightFailed || (evidence == .sequenceStopped && progress?.inFlight == nil) { current.outcome = .failed }
             row = current
             return current
         }
@@ -103,8 +119,9 @@ actor DevMCPReceipts {
         }
         sqlite3_reset(select)
         let previous = row?.evidence
+        let previousProgress = row?.progress
         let result = try operation(&row)
-        if let row, row.evidence != previous {
+        if let row, row.evidence != previous || row.progress != previousProgress {
             let save = try prepare("INSERT OR REPLACE INTO receipts(key,created,payload) VALUES (?,?,?)")
             defer { sqlite3_finalize(save) }
             let data = try JSONEncoder().encode(row)

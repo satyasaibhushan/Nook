@@ -349,6 +349,47 @@ struct AgentWorkspaceTests {
         #expect(try await view.evaluateJavaScript("window.overlayClicked === true") as? Bool == true)
     }
 
+    @Test func takeoverStopsPendingInputUntilThePersonIsDone() async throws {
+        let fixture = Workspace()
+        defer { fixture.cleanUp() }
+        let (page, view, window) = try await clickPage(in: fixture)
+        defer { window.contentView = nil }
+        let tabs = fixture.tabs
+        let caller = try #require(tabs.agentCaller(owning: page.itemID))
+        let sibling = try #require(await tabs.openAgentTab(blank, for: caller))
+        let other = try #require(tabs.session(for: sibling))
+        _ = try await view.evaluateJavaScript("document.body.innerHTML = '<button>Apply</button>'; window.clicked = false; document.onclick = () => window.clicked = true; void 0")
+        try page.beginAgentInput()
+        #expect(page.agentExecutionState == .running)
+        #expect(throws: AgentInputError.self) { try page.beginAgentInput() }
+        page.agentFileChooser = { _ in [] }
+        page.agentAcceptsDialogs = true
+        page.personTookControl()
+        #expect(page.agentExecutionState == .pausedByUser)
+        #expect(page.agentFileChooser == nil && !page.agentAcceptsDialogs)
+        try other.requireAgentControl()
+        #expect(throws: AgentInputError.self) { try page.agentInsertText("unwanted") }
+        await #expect(throws: AgentInputError.self) {
+            try await page.agentClick(["selector": "button"], force: true)
+        }
+        tabs.setAgentHandoff(page.itemID, of: caller, reason: nil)
+        // An old action cannot resume after an intervening handoff, even a very short one.
+        #expect(throws: AgentInputError.self) { try page.agentEditCommand("insertNewline:") }
+        page.endAgentInput(succeeded: false)
+        #expect(page.agentExecutionState == .cancelled)
+        #expect(try await view.evaluateJavaScript("window.clicked") as? Bool == false)
+        tabs.setAgentHandoff(page.itemID, of: caller, reason: "Review this")
+        page.personTookControl()
+        #expect(caller.handoffs[page.itemID] == "Review this")
+        #expect(page.agentExecutionState == .waitingForUser)
+        tabs.setAgentHandoff(page.itemID, of: caller, reason: nil)
+        try page.beginAgentInput()
+        _ = try await page.agentClick(["selector": "button"], force: true)
+        page.endAgentInput(succeeded: true)
+        #expect(page.agentExecutionState == .completed)
+        #expect(try await view.evaluateJavaScript("window.clicked") as? Bool == true)
+    }
+
     @Test func staleButtonReportsOnlyCurrentChoicesInTheOriginalForm() async throws {
         let fixture = Workspace()
         defer { fixture.cleanUp() }

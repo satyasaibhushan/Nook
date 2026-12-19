@@ -33,6 +33,7 @@ final class FocusableWKWebView: WKWebView, SessionWebView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        owningSession?.personTookControl()
         // Store Option key state for Peek functionality
         owningSession?.isOptionKeyDown = event.modifierFlags.contains(.option)
 
@@ -99,6 +100,7 @@ final class FocusableWKWebView: WKWebView, SessionWebView {
     }
 
     override func rightMouseDown(with event: NSEvent) {
+        owningSession?.personTookControl()
         owningSession?.activate()
         // Ensure this webview becomes first responder so willOpenMenu gets called
         if window?.firstResponder != self {
@@ -130,6 +132,7 @@ final class FocusableWKWebView: WKWebView, SessionWebView {
 
     // A page under the error page takes no keys: Space would start a video nobody can see.
     override func keyDown(with event: NSEvent) {
+        owningSession?.personTookControl()
         if owningSession?.loadError == nil { super.keyDown(with: event) }
     }
 
