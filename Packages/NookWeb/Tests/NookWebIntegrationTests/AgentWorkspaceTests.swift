@@ -17,6 +17,32 @@ struct AgentWorkspaceTests {
         case noWindow, otherSpace, agentSpace, collapsedAgentSpace
     }
 
+    @Test func agentAudioStartsMutedBeforeLoadingAndUnmuteIsPerTab() async throws {
+        let fixture = Workspace()
+        defer { fixture.cleanUp() }
+        let tabs = fixture.tabs
+        let caller = try tabs.startAgentCaller(id: "audio", name: "Audio", logins: nil)
+        let id = try #require(await tabs.openAgentTab(blank, for: caller))
+        let page = try #require(tabs.session(for: id))
+        let view = try #require(page.webView as? RecordingWebView)
+        #expect(view.mutedAtFirstLoad == true)
+        #expect(page.isAudioMuted && view.isMuted)
+        #expect(await page.waitForLoad(timeout: .seconds(3), startGrace: .milliseconds(100)))
+        page.unload()
+        let replacement = page.activeWebView
+        #expect(replacement !== view && replacement.isMuted)
+        page.toggleMute()
+        #expect(!page.isAudioMuted && !replacement.isMuted)
+        let nextID = try #require(await tabs.openAgentTab(blank, for: caller))
+        #expect(tabs.session(for: nextID)?.webView?.isMuted == true)
+
+        defer { fixture.removeSourceStore() }
+        let personalID = try #require(tabs.openInBackground(url: blank, spaceID: fixture.sourceID))
+        let personal = try #require(tabs.ensureSession(for: personalID))
+        #expect(!personal.isAudioMuted && !personal.activeWebView.isMuted)
+        tabs.close(personalID, archive: false)
+    }
+
     @Test(arguments: WindowMode.allCases)
     func popupKeepsItsOpenerAndWebKitsInitialNavigation(mode: WindowMode) async throws {
         let fixture = Workspace()
@@ -53,6 +79,7 @@ struct AgentWorkspaceTests {
         #expect(tabs.agentTabs(of: caller) == [firstID, openerID, popupID])
         let popup = try #require(tabs.session(for: popupID))
         let popupView = try #require(popup.webView as? RecordingWebView)
+        #expect(popup.isAudioMuted && popupView.isMuted)
         #expect(popupView.requests.isEmpty)
         #expect(popupView.configuration.websiteDataStore === openerView.configuration.websiteDataStore)
         #expect(popupView.configuration.userContentController !== openerView.configuration.userContentController)
@@ -1172,12 +1199,14 @@ private final class Workspace: WebViewProvider, PageSessionDelegate {
 
 private final class RecordingWebView: WKWebView {
     private(set) var requests: [URLRequest] = []
+    private(set) var mutedAtFirstLoad: Bool?
     /// Moves where an agent's click lands, as a page that shifted after the click was aimed.
     var clickXOffset: CGFloat = 0
     /// Presses that came through the view, as the person's do.
     private(set) var personMouseEvents = 0
 
     override func load(_ request: URLRequest) -> WKNavigation? {
+        if requests.isEmpty { mutedAtFirstLoad = isMuted }
         requests.append(request)
         return super.load(request)
     }

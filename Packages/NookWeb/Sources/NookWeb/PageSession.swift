@@ -366,6 +366,7 @@ public final class PageSession: NSObject, Identifiable {
         self.title = title
         self.isPrivate = isPrivate
         self.controller = controller
+        self.isAudioMuted = controller?.isInAgentSpace(itemID) == true
         self.favicon = SwiftUI.Image(systemName: "globe")
         super.init()
         restoreFaviconFromCache()
@@ -528,6 +529,8 @@ public final class PageSession: NSObject, Identifiable {
     /// Handlers, user agent and preferences shared by primary, clone and popup views.
     /// The view's controller must belong to this view alone: handlers are keyed by name.
     public func configure(_ webView: WKWebView) {
+        // Autoplay can start before didFinish. Silence every view before its first navigation.
+        if isAudioMuted { webView.isMuted = true }
         let controller = webView.configuration.userContentController
         for name in messageHandlerNames {
             controller.removeScriptMessageHandler(forName: name)

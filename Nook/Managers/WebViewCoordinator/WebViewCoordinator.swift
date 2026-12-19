@@ -131,7 +131,6 @@ class WebViewCoordinator {
         session.setupNavigationStateObservers(for: newWebView)
 
         PageSession.loadPage(session.url, in: newWebView)
-        newWebView.isMuted = session.isAudioMuted
         setWebView(newWebView, for: session.itemID, in: windowId)
         return newWebView
     }
