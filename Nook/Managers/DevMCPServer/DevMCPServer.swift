@@ -45,6 +45,8 @@ final class DevMCPServer {
     /// Last snapshot per page and selector, so the next call can answer with a diff.
     var snapshots: [String: String] = [:]
     private var token = ""
+    private let receipts = DevMCPReceipts(file: TabsController.defaultDirectory.appendingPathComponent("dev-mcp-receipts.sqlite"))
+    private var dispatchingReceipts: Set<String> = []
     /// Each session's open GET stream, which carries nothing but keep-alives.
     private var streams: [String: NWConnection] = [:]
     /// Each session's client name from initialize, which titles its folder.
@@ -261,11 +263,23 @@ final class DevMCPServer {
             result = ["tools": Self.toolList]
         case "tools/call":
             let name = params["name"] as? String ?? ""
-            let args = params["arguments"] as? [String: Any] ?? [:]
+            var args = params["arguments"] as? [String: Any] ?? [:]
+            if Self.actionNames.contains(name), args["actionId"] == nil {
+                args["actionId"] = UUID().uuidString
+            }
+            let arguments = args
             // Counted here, not in callTool, so a call the deadline abandons stops the pulse.
             browserManager?.tabs.agentCallsInFlight += 1
-            let called = await withTimeout(Self.toolTimeout, operation: { await self.callTool(name, args, session: session) })
+            let called = await withTimeout(Self.toolTimeout, operation: { await self.callTool(name, arguments, session: session) })
             browserManager?.tabs.agentCallsInFlight -= 1
+            if called == nil, (Self.actionNames.contains(name) || name == "expect"),
+               let actionID = (args["actionId"] as? String).flatMap(UUID.init(uuidString:)) {
+                result = receiptResponse(
+                    ["actionId": actionID.uuidString, "outcome": "pending", "evidence": "requestTimedOut"],
+                    report: text("The request timed out. Look up the action receipt before proceeding.", error: true)
+                )
+                break
+            }
             guard let called else {
                 return (200, rpcError(id: id, code: -32001, message: "Tool \(name) did not answer within \(Int(Self.toolTimeout))s"))
             }
@@ -447,6 +461,13 @@ final class DevMCPServer {
             parameters: ["type": "object", "properties": ["domain": ["type": "string"]]]
         ),
         AIToolDefinition(
+            name: "action_receipt",
+            description: "Look up an action ID in its original workspace without executing anything. Receipts are retained for seven days. A pending receipt means the outcome is unknown. Use expect with the action ID and a condition that establishes the intended result.",
+            parameters: ["type": "object", "properties": [
+                "actionId": ["type": "string", "description": "The action UUID."]
+            ], "required": ["actionId"]]
+        ),
+        AIToolDefinition(
             name: "clear_page_cache",
             description: "Drop the back/forward page cache of every live page that is not on screen (hidden: false for all). Returns how many views were cleared.",
             parameters: ["type": "object", "properties": ["all": ["type": "boolean"]]]
@@ -464,7 +485,7 @@ final class DevMCPServer {
     private static let actionNames: Set<String> = ["clickElement", "fill", "press", "uploadFile"]
 
     /// Tools that act on no single tab of the connection, so they take no `tab`.
-    private static let untabbedTools: Set<String> = ["getTabList", "switchTab", "pick", "selection", "pages", "clear_page_cache", "check_urls", "viewport"]
+    private static let untabbedTools: Set<String> = ["getTabList", "switchTab", "pick", "selection", "pages", "clear_page_cache", "check_urls", "viewport", "action_receipt"]
     private static let openingTools: Set<String> = ["navigateToURL", "createTab"]
 
     /// The connection's own arguments on top of a tool's schema: `tab` on every tool that acts on
@@ -473,6 +494,12 @@ final class DevMCPServer {
     private static func agentSchema(_ tool: AIToolDefinition) -> [String: Any] {
         guard var properties = tool.parameters["properties"] as? [String: Any] else { return tool.parameters }
         if tool.name == "clickElement" { properties.merge(clickProperties) { $1 } }
+        if tool.name == "expect" {
+            properties["actionId"] = ["type": "string", "description": "Verify this pending action UUID on its original tab. Choose a condition that establishes the intended result. An unmet condition leaves it pending."]
+        }
+        if actionNames.contains(tool.name) {
+            properties["actionId"] = ["type": "string", "description": "Optional caller-generated UUID. Save it before calling for recovery after disconnect. Reusing it in this workspace within seven days returns the receipt without dispatching. Nook generates one if omitted."]
+        }
         if openingTools.contains(tool.name) {
             properties["logins"] = ["type": "string", "description": "Name of the person's space whose cookies are copied when the first tab opens after the workspace is empty, or none (the default). Change only while no tabs are open."]
         }
@@ -596,11 +623,134 @@ final class DevMCPServer {
         return try tabs.startAgentCaller(id: session, name: clientNames[session] ?? "Agent", logins: wanted, workspace: named)
     }
 
+    private func receiptResponse(_ fields: [String: String], report: [String: Any]? = nil) -> [String: Any] {
+        var result = report ?? text("Action \(fields["actionId"] ?? ""): \(fields["outcome"] ?? "") (\(fields["evidence"] ?? "")).")
+        result["structuredContent"] = ["receipt": fields]
+        if let report, let content = report["content"] as? [[String: Any]] {
+            result["content"] = content + [["type": "text", "text": json(fields)]]
+        }
+        if report == nil, fields["outcome"] == "failed" { result["isError"] = true }
+        return result
+    }
+
+    private func receiptKey(_ receipt: DevMCPReceipt) -> String {
+        receipt.workspace + receipt.id.uuidString
+    }
+
+    private func lookupReceipt(_ args: [String: Any], workspace: String?, session: String) async -> [String: Any] {
+        guard let id = (args["actionId"] as? String).flatMap(UUID.init(uuidString:)) else {
+            return text("Pass an actionId UUID.", error: true)
+        }
+        let caller = browserManager?.tabs.agentCallers[session]
+        guard let scope = workspace ?? caller?.workspaceName else {
+            return text("Pass the original workspace.", error: true)
+        }
+        if let caller, caller.workspaceName.caseInsensitiveCompare(scope) != .orderedSame {
+            return text("Use the connection's current workspace for receipt lookup.", error: true)
+        }
+        let matchingCaller = caller ?? browserManager?.tabs.detachedAgentCallers.first {
+            $0.workspaceName.caseInsensitiveCompare(scope) == .orderedSame
+        }
+        let key = DevMCPReceipts.workspaceKey(name: matchingCaller == nil ? scope : matchingCaller?.workspace,
+                                              folder: matchingCaller?.folderID ?? id)
+        do {
+            guard let receipt = try await receipts.lookup(id, workspace: key) else {
+                return text("No receipt for this action ID in this workspace.", error: true)
+            }
+            return receiptResponse(receipt.response)
+        } catch {
+            return text("Action receipts are unavailable.", error: true)
+        }
+    }
+
+    private func executeReceiptedAction(_ name: String, _ args: [String: Any], tab: UUID?,
+                                        caller: AgentCaller, browser: BrowserManager) async -> [String: Any] {
+        guard let id = (args["actionId"] as? String).flatMap(UUID.init(uuidString:)) else {
+            return text("Pass an actionId UUID.", error: true)
+        }
+        let workspace = DevMCPReceipts.workspaceKey(name: caller.workspace, folder: caller.folderID)
+        let owner = caller.id
+        let reservation: DevMCPReceipt
+        do {
+            try Task.checkCancellation()
+            let (receipt, inserted) = try await receipts.reserve(
+                DevMCPReceipt(id: id, workspace: workspace, tab: tab, action: name, created: Date())
+            )
+            guard inserted else { return receiptResponse(receipt.response) }
+            reservation = receipt
+        } catch {
+            return text("Could not reserve the action receipt. The action was not dispatched.", error: true)
+        }
+
+        let key = receiptKey(reservation)
+        dispatchingReceipts.insert(key)
+        defer { dispatchingReceipts.remove(key) }
+
+        let evidence: DevMCPReceipt.Evidence
+        let report: [String: Any]
+        if let tab, caller.id == owner, browser.tabs.agentCallers[owner] === caller,
+           browser.tabs.agentTabs(of: caller).contains(tab), (try? browser.agentWebView(for: caller, tab: tab)) != nil,
+           let page = browser.tabs.session(for: tab), !Task.isCancelled {
+            do {
+                report = try await runAction(name, args, session: page, caller: caller, tabs: browser.tabs)
+                evidence = .actionReturned
+            } catch {
+                // An error after entering the action can occur after the page received input.
+                report = text(error.localizedDescription, error: true)
+                evidence = .dispatchUncertain
+            }
+        } else {
+            report = text("No tab available for dispatch. Select an open tab.", error: true)
+            evidence = .preflightFailed
+        }
+        return await updateReceipt(reservation, evidence: evidence, report: report)
+    }
+
+    private func verifyReceipt(_ args: [String: Any], session: PageSession, caller: AgentCaller) async -> [String: Any] {
+        guard let id = (args["actionId"] as? String).flatMap(UUID.init(uuidString:)) else {
+            return text("Pass an actionId UUID.", error: true)
+        }
+        let workspace = DevMCPReceipts.workspaceKey(name: caller.workspace, folder: caller.folderID)
+        do {
+            guard let receipt = try await receipts.lookup(id, workspace: workspace) else {
+                return text("No receipt for this action ID in this workspace.", error: true)
+            }
+            guard receipt.tab == session.itemID else {
+                return receiptResponse(receipt.response, report: text("Select the tab that dispatched the action.", error: true))
+            }
+            guard receipt.outcome == .pending else {
+                return receiptResponse(receipt.response, report: text("This action already has a final outcome. Use expect without actionId for a new check.", error: true))
+            }
+            guard !dispatchingReceipts.contains(receiptKey(receipt)) else {
+                return receiptResponse(receipt.response, report: text("The action is still running. Verify after it returns.", error: true))
+            }
+            let report = await expect(args, session: session)
+            guard !Task.isCancelled else { return receiptResponse(receipt.response) }
+            let evidence: DevMCPReceipt.Evidence = report["isError"] as? Bool == false ? .expectationPassed : .expectationUnmet
+            return await updateReceipt(receipt, evidence: evidence, report: report)
+        } catch {
+            return text("Action receipts are unavailable.", error: true)
+        }
+    }
+
+    private func updateReceipt(_ receipt: DevMCPReceipt, evidence: DevMCPReceipt.Evidence,
+                               report: [String: Any]) async -> [String: Any] {
+        do {
+            return receiptResponse(try await receipts.record(receipt, evidence: evidence).response, report: report)
+        } catch {
+            return receiptResponse(receipt.response, report: text("Could not save receipt evidence. Look up the action before proceeding.", error: true))
+        }
+    }
+
     private func callTool(_ rawName: String, _ args: [String: Any], session sessionID: String) async -> [String: Any] {
         // The chat's executeJavaScript evaluates an expression, so `return` (which
         // every agent writes) is a syntax error. Here it is another name for
         // `evaluate`, which runs the code as an async function body.
         let name = rawName == "executeJavaScript" ? "evaluate" : rawName
+        let workspace = (args["workspace"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        if name == "action_receipt" {
+            return await lookupReceipt(args, workspace: workspace, session: sessionID)
+        }
         // Everything but pick and selection works in the Agent space, whatever the window shows,
         // through a regular window: a private one holds no Agent space. No window is ever opened.
         let forPerson = Self.humanTools.contains(name)
@@ -609,7 +759,6 @@ final class DevMCPServer {
               let window = forPerson ? active : (active?.privateTree == nil ? active : bm.tabs.regularWindows.first)
         else { return text("No browser window", error: true) }
         let readOnly = Self.readOnlyTools.contains(name)
-        let workspace = (args["workspace"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
 
         do {
             // Tools that only read never start a caller; without one it has no tabs.
@@ -636,7 +785,7 @@ final class DevMCPServer {
             // The named tab, resolved once: a name only the opening tools may introduce.
             let tabName = (args["tab"] as? String).flatMap { $0.isEmpty || Self.untabbedTools.contains(name) ? nil : $0 }
             let target: UUID? = caller.flatMap { c in tabName.flatMap { bm.tabs.agentTab(named: $0, of: c) } }
-            if let caller, let tabName, target == nil, !Self.openingTools.contains(name) {
+            if let caller, let tabName, target == nil, !Self.openingTools.contains(name), !Self.actionNames.contains(name) {
                 let known = caller.tabNames.keys.filter { bm.tabs.agentTab(named: $0, of: caller) != nil }.sorted()
                 return text("No tab named \(tabName). \(known.isEmpty ? "Open one with navigateToURL or createTab and tab: \"\(tabName)\"." : "Open tabs: \(known.joined(separator: ", ")).")", error: true)
             }
@@ -645,11 +794,8 @@ final class DevMCPServer {
             }
 
             if Self.actionNames.contains(name), let caller {
-                _ = try bm.agentWebView(for: caller, tab: target)
-                guard let id = target ?? bm.tabs.agentCurrentTab(of: caller), let page = bm.tabs.session(for: id) else {
-                    return text("No tab to act on. Open one with navigateToURL.", error: true)
-                }
-                return try await runAction(name, args, session: page, caller: caller, tabs: bm.tabs)
+                let tab = tabName == nil ? bm.tabs.agentCurrentTab(of: caller) : target
+                return await executeReceiptedAction(name, args, tab: tab, caller: caller, browser: bm)
             }
 
             if BrowserTools.toolsByName[name] != nil {
@@ -1031,7 +1177,8 @@ final class DevMCPServer {
 
             case "expect":
                 guard let session else { return text("No tab. Open one with navigateToURL.", error: true) }
-                return await expect(args, session: session)
+                guard args["actionId"] != nil, let caller else { return await expect(args, session: session) }
+                return await verifyReceipt(args, session: session, caller: caller)
 
             case "viewport":
                 guard let caller else { return text("No connection", error: true) }

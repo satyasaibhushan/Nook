@@ -319,6 +319,7 @@ extension DevMCPServer {
         let deadline = ContinuousClock.now + .seconds(timeout)
         var failures: [String] = []
         repeat {
+            if Task.isCancelled { return text("Expectation cancelled.", error: true) }
             failures = []
             let url = session.webView?.url?.absoluteString ?? session.url.absoluteString
             let title = session.webView?.title ?? session.title
