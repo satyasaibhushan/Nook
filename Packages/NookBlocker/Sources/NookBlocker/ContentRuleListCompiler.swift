@@ -47,7 +47,19 @@ final class ContentRuleListCompiler {
     private static var chunkCountFile: URL { cacheDir.appendingPathComponent("chunk-count.txt") }
     /// Written only by saveCache. Its absence means the cache predates the adblock-rust swap.
     /// The hash is over the input rules, so bump this name when the converter's output changes.
-    private static var converterStampFile: URL { cacheDir.appendingPathComponent("converter-adblock-rust-v4") }
+    private static var converterStampFile: URL { cacheDir.appendingPathComponent("converter-adblock-rust-v5") }
+
+    // EasyPrivacy blocks generate_204 image beacons. Gmail uses this endpoint to check
+    // connectivity before syncing changes. WebKit exceptions only clear rules in their own list.
+    static let gmailConnectivityExceptions: [[String: Any]] = ["$", "[?#]"].map { end in
+        [
+            "trigger": [
+                "url-filter": #"^https://mail\.google\.com/generate_204"# + end,
+                "url-filter-is-case-sensitive": true,
+            ],
+            "action": ["type": "ignore-previous-rules"],
+        ]
+    }
 
     // MARK: - Public API
 
@@ -92,18 +104,21 @@ final class ContentRuleListCompiler {
             Array(allEntries[start..<min(start + chunkSize, allEntries.count)])
         }
 
+        func compileNetworkChunk(_ chunk: [[String: Any]], identifier: String) async -> WKContentRuleList? {
+            await compileChunk(chunk + gmailConnectivityExceptions, identifier: identifier, store: store)
+        }
         var compiled: [WKContentRuleList] = []
         for (index, chunk) in chunks.enumerated() {
             let identifier = "\(storeIdentifierPrefix)_\(index)"
-            if let list = await compileChunk(chunk, identifier: identifier, store: store) {
+            if let list = await compileNetworkChunk(chunk, identifier: identifier) {
                 compiled.append(list)
             } else {
                 cbLog.info("Retrying chunk \(index) as two halves")
                 let half = chunk.count / 2
-                if let r1 = await compileChunk(Array(chunk[0..<half]), identifier: "\(identifier)a", store: store) {
+                if let r1 = await compileNetworkChunk(Array(chunk[..<half]), identifier: "\(identifier)a") {
                     compiled.append(r1)
                 }
-                if let r2 = await compileChunk(Array(chunk[half...]), identifier: "\(identifier)b", store: store) {
+                if let r2 = await compileNetworkChunk(Array(chunk[half...]), identifier: "\(identifier)b") {
                     compiled.append(r2)
                 }
             }

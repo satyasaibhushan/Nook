@@ -12,6 +12,7 @@ let package = Package(
         .package(path: "../NookSettings"),
     ],
     targets: [
+        .testTarget(name: "NookBlockerTests", dependencies: ["NookBlocker"]),
         .binaryTarget(
             name: "NookAdblockFFI",
             path: "../../Nook/ThirdParty/AdblockRustFFI/NookAdblock.xcframework"
