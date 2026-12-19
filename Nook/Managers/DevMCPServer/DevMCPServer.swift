@@ -477,7 +477,7 @@ final class DevMCPServer {
     /// `executeJavaScript` is not advertised: over this server it is only an old name for
     /// `evaluate` (see callTool), and the chat's description of it is wrong for that behaviour.
     /// The alias stays so an agent registered against the old name keeps working.
-    private static let toolList: [[String: Any]] = (BrowserTools.allTools.filter { $0.name != "executeJavaScript" } + devTools + actionTools + checkTools).map {
+    private static let toolList: [[String: Any]] = (BrowserTools.allTools.filter { $0.name != "executeJavaScript" } + devTools + actionTools + checkTools + [guideTool, tabContextTool]).map {
         ["name": $0.name, "description": $0.name == "clickElement" ? clickDescription : $0.description,
          "inputSchema": agentSchema($0)]
     }
@@ -485,7 +485,7 @@ final class DevMCPServer {
     private static let actionNames: Set<String> = ["clickElement", "fill", "press", "uploadFile"]
 
     /// Tools that act on no single tab of the connection, so they take no `tab`.
-    private static let untabbedTools: Set<String> = ["getTabList", "switchTab", "pick", "selection", "pages", "clear_page_cache", "check_urls", "viewport", "action_receipt"]
+    private static let untabbedTools: Set<String> = ["getTabList", "switchTab", "pick", "selection", "pages", "clear_page_cache", "check_urls", "viewport", "action_receipt", "tab_context"]
     private static let openingTools: Set<String> = ["navigateToURL", "createTab"]
 
     /// The connection's own arguments on top of a tool's schema: `tab` on every tool that acts on
@@ -521,7 +521,7 @@ final class DevMCPServer {
     /// About the person's own page, so they act on the active window's tab, not the Agent space.
     private static let humanTools: Set<String> = ["pick", "selection"]
     /// Need no Agent page, so they neither create the Agent space nor load its tab.
-    private static let readOnlyTools: Set<String> = ["pages", "clear_page_cache", "check_urls", "getTabList", "lookup"]
+    private static let readOnlyTools: Set<String> = ["pages", "clear_page_cache", "check_urls", "getTabList", "lookup", "guide", "tab_context"]
 
     private var humanWindow: BrowserWindowState? {
         guard let registry = browserManager?.windowRegistry else { return nil }
@@ -533,7 +533,7 @@ final class DevMCPServer {
         "evaluate", "executeJavaScript", "selection", "pick", "snapshot", "console", "network", "blocker_log",
         "pages", "getTabList", "readPageContent", "getInteractiveElements", "extractStructuredData",
         "searchInPage", "summarizePage", "getSelectedText", "clickElement", "fill", "press", "uploadFile", "expect",
-        "lookup",
+        "lookup", "tab_context",
     ]
 
     private static func markPageContent(_ result: [String: Any]) -> [String: Any] {
@@ -780,6 +780,9 @@ final class DevMCPServer {
             }
             caller?.callsInFlight += 1
             defer { caller?.callsInFlight -= 1 }
+            if name == "tab_context" {
+                return await tabContext(args, caller: caller, browser: bm)
+            }
             let order = caller.map(bm.tabs.agentTabs(of:)) ?? []
 
             // The named tab, resolved once: a name only the opening tools may introduce.
@@ -788,6 +791,14 @@ final class DevMCPServer {
             if let caller, let tabName, target == nil, !Self.openingTools.contains(name), !Self.actionNames.contains(name) {
                 let known = caller.tabNames.keys.filter { bm.tabs.agentTab(named: $0, of: caller) != nil }.sorted()
                 return text("No tab named \(tabName). \(known.isEmpty ? "Open one with navigateToURL or createTab and tab: \"\(tabName)\"." : "Open tabs: \(known.joined(separator: ", ")).")", error: true)
+            }
+            if name == "guide" {
+                guard let caller, let target,
+                      try bm.agentWebView(for: caller, tab: target) != nil,
+                      let session = bm.tabs.session(for: target) else {
+                    return text("Pass the name of an open Agent tab.", error: true)
+                }
+                return await guide(args, session: session)
             }
             if name == "createTab", let tabName, target != nil {
                 return text("A tab named \(tabName) is open; use navigateToURL with tab: \"\(tabName)\".", error: true)

@@ -19,6 +19,9 @@ extension BrowserManager {
             nookURLLog.info("Ignored agent-tab link: no such Agent space tab")
             return false
         }
+        if let session = tabs.session(for: id) {
+            Task { await session.replayAgentGuide() }
+        }
         NSApp.activate(ignoringOtherApps: true)
         return true
     }
