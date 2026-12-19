@@ -49,11 +49,11 @@ extension DevMCPServer {
     static let checkTools: [AIToolDefinition] = [
         AIToolDefinition(
             name: "expect",
-            description: "Wait until the selected tab meets every condition given, checking every 0.1 s, then answer PASS, or FAIL with the actual values when timeout seconds (default 5, at most 20) pass first. url and title: the page's. state, text, value, count: of the element with ref or selector (the page body for text when neither is given; count is how many match selector). state: visible, hidden (also when absent), attached, detached, enabled, disabled, checked, unchecked or focused. Texts match when they contain the expected one, or equal it with exact: true.",
+            description: "Wait until the selected tab meets every condition given, checking every 0.1 s, then answer PASS, or FAIL with the actual values when timeout seconds (default 5, at most 20) pass first. url and title: the page's. state, text, value, count: of the element with ref or selector (the page body for text when neither is given; count is how many match selector). state: visible, hidden (also when absent), attached, detached, enabled, disabled, checked, unchecked, focused or filled. For passwords, cards and one-time codes use state filled. Value checks are unavailable for sensitive fields. Texts match when they contain the expected one, or equal it with exact: true.",
             parameters: ["type": "object", "properties": [
                 "url": ["type": "string"], "title": ["type": "string"],
                 "ref": ["type": "string"], "selector": ["type": "string"],
-                "state": ["type": "string", "enum": ["visible", "hidden", "attached", "detached", "enabled", "disabled", "checked", "unchecked", "focused"]],
+                "state": ["type": "string", "enum": ["visible", "hidden", "attached", "detached", "enabled", "disabled", "checked", "unchecked", "focused", "filled"]],
                 "text": ["type": "string"], "value": ["type": "string"], "count": ["type": "integer"],
                 "exact": ["type": "boolean"], "timeout": ["type": "number"],
             ]]
@@ -316,6 +316,9 @@ extension DevMCPServer {
                 // Throws while a navigation swaps the document; the next round reads the new one.
                 let probe = (try? await session.agentScript("return __nookAgent.probe(spec)", arguments: ["spec": spec])) as? [String: Any]
                 if let probe {
+                    if wantValue != nil, probe["sensitive"] as? Bool == true {
+                        return text("Cannot check a sensitive value. Use state: filled.", error: true)
+                    }
                     failures += Self.probeFailures(probe, state: state, text: wantText, value: wantValue, count: count, matches: matches)
                 } else {
                     failures.append("the page could not be read (loading)")
@@ -326,7 +329,7 @@ extension DevMCPServer {
         } while ContinuousClock.now < deadline
         let wanted = [wantURL.map { "url \(exact ? "=" : "contains") \($0)" }, wantTitle.map { "title \(exact ? "=" : "contains") \"\($0)\"" },
                       state.map { "\(spec.values.first ?? "") \($0)" }, wantText.map { "text \(exact ? "=" : "contains") \"\($0)\"" },
-                      wantValue.map { "value \(exact ? "=" : "contains") \"\($0)\"" }, count.map { "count = \($0)" }].compactMap { $0 }
+                      wantValue.map { _ in "value matches" }, count.map { "count = \($0)" }].compactMap { $0 }
         if failures.isEmpty { return text("PASS: " + wanted.joined(separator: "; ")) }
         return text("FAIL after \(timeout.formatted())s, wanted \(wanted.joined(separator: "; ")):\n" + failures.joined(separator: "\n"), error: true)
     }
@@ -347,6 +350,7 @@ extension DevMCPServer {
             case "detached": ok = found == 0
             case "enabled": ok = found > 0 && flag("enabled")
             case "disabled": ok = found > 0 && !flag("enabled")
+            case "filled": ok = flag("filled")
             case "checked": ok = flag("checked")
             case "unchecked": ok = found > 0 && !flag("checked")
             default: ok = flag("focused")

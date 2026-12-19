@@ -473,6 +473,8 @@ enum AgentInputScript {
         else all = document.body ? [document.body] : [];
         const el = all[0];
         if (!el) return { count: 0, visible: false };
+        const sensitive = P.sensitive(el);
+        const value = valueOf(el);
         return {
           count: all.length,
           element: describe(el),
@@ -480,8 +482,9 @@ enum AgentInputScript {
           enabled: !el.disabled && el.getAttribute('aria-disabled') !== 'true',
           checked: el.checked === true || el.getAttribute('aria-checked') === 'true',
           focused: document.activeElement === el,
-          text: (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 5000),
-          value: 'value' in el && typeof el.value === 'string' ? el.value : (el.isContentEditable ? el.innerText : null),
+          text: sensitive ? null : (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 5000),
+          sensitive, filled: typeof value === 'string' && value.length > 0,
+          value: !sensitive && typeof value === 'string' ? value : null,
         };
       }
 

@@ -111,6 +111,9 @@ enum DevPickerScript {
         }
         return IMPLICIT[tag] || '';
       }
+      function sensitive(el) {
+        return el.type === 'password' || /cc-|password|one-time-code/i.test(el.getAttribute('autocomplete') || '');
+      }
       function nameOf(el) {
         const doc = el.ownerDocument;
         const by = el.getAttribute('aria-labelledby');
@@ -286,8 +289,7 @@ enum DevPickerScript {
           if (role === 'heading') s.push('level ' + (el.getAttribute('aria-level') || el.tagName.slice(1)));
           // A filled password, card or one-time code stays out of the outline and the agent's transcript.
           if ((role === 'textbox' || role === 'searchbox' || role === 'combobox') && el.value) {
-            const secret = el.type === 'password' || /cc-|password|one-time-code/.test(el.getAttribute('autocomplete') || '');
-            s.push(secret ? 'value hidden' : 'value "' + String(el.value).slice(0, 60) + '"');
+            s.push(sensitive(el) ? 'value hidden' : 'value "' + String(el.value).slice(0, 60) + '"');
           }
           if (role === 'link' && el.getAttribute('href')) s.push('href ' + el.getAttribute('href').slice(0, 80));
           return s.length ? ' [' + s.join(', ') + ']' : '';
@@ -311,7 +313,7 @@ enum DevPickerScript {
         if (omitted) lines.push('- … cut at maxNodes or maxDepth; raise them or pick a narrower selector');
         return lines.join('\\n');
       }
-      window.__nookDevPicker = { start, stop, flash, snapshot, ref, resolve, roleOf, nameOf };
+      window.__nookDevPicker = { start, stop, flash, snapshot, ref, resolve, roleOf, nameOf, sensitive };
     })();
     """
 }

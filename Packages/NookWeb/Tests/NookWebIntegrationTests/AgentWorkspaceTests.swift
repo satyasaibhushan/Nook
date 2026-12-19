@@ -404,6 +404,30 @@ struct AgentWorkspaceTests {
         #expect(error?.localizedDescription.contains("Pick a same-origin iframe") == true)
     }
 
+    @Test func probesReportFilledWithoutReturningSensitiveValues() async throws {
+        let fixture = Workspace()
+        defer { fixture.cleanUp() }
+        let (page, view, window) = try await clickPage(in: fixture)
+        defer { window.contentView = nil }
+        _ = try await view.evaluateJavaScript("""
+            document.body.innerHTML = '<input type="password"><input autocomplete="section-pay CC-Number">' +
+              '<input autocomplete="one-time-code"><input type="password" id="empty"><input id="ordinary">';
+            for (const el of document.querySelectorAll('input:not(#empty)')) el.value = 'sample';
+            void 0;
+            """)
+        let probes = try #require(await page.agentScript("""
+            return [...document.querySelectorAll('input')].map(el =>
+                __nookAgent.probe({ref: __nookDevPicker.ref(el)}));
+            """) as? [[String: Any]])
+        try #require(probes.count == 5)
+        for (i, probe) in probes.prefix(4).enumerated() {
+            #expect(probe["sensitive"] as? Bool == true)
+            #expect(probe["filled"] as? Bool == (i != 3))
+            #expect(probe["value"] as? String == nil)
+        }
+        #expect(probes[4]["value"] as? String == "sample")
+    }
+
     @Test func passwordValuesStayOutOfSnapshotsAndTheirDiffs() async throws {
         let fixture = Workspace()
         defer { fixture.cleanUp() }
