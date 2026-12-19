@@ -24,7 +24,8 @@ import NookWeb
 @MainActor
 final class DevMCPServer {
     static let shared = DevMCPServer()
-    /// `-NookDevMCPPort 47900` moves the server so a second copy can run beside the installed app.
+    /// Launch a second copy from the repository root with a separate tab-state directory:
+    /// `build/staged/Nook.app/Contents/MacOS/Nook -NookStateDir <dir> -NookDevMCPPort 47900 -ApplePersistenceIgnoreState YES`
     static let port: NWEndpoint.Port = {
         let arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
         let override = (arguments["NookDevMCPPort"] as? String).flatMap { UInt16($0) }
