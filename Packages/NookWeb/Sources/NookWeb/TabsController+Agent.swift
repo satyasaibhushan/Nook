@@ -38,6 +38,11 @@ public final class AgentCaller {
     @ObservationIgnored public internal(set) var profile: Profile
     /// Tool calls of this caller running now.
     @ObservationIgnored public var callsInFlight = 0
+    /// A script in one tab can reach same-origin tabs. Keep MCP evaluate and vault fills
+    /// in separate workspaces, including when a connection reattaches.
+    @ObservationIgnored public var evaluatedJavaScript = false
+    @ObservationIgnored public var secretFillInProgress = false
+    @ObservationIgnored public var attemptedSecretWrite = false
     /// Set while its pages are out of the window for being idle.
     @ObservationIgnored public var isParked = false
     /// The size its pages render at, in points; nil follows the window. A window showing the
@@ -48,7 +53,9 @@ public final class AgentCaller {
     /// until a new connection reattaches it by workspace name or its tabs close.
     public internal(set) var isDetached = false
     /// Tabs handed to the person, with why. Idle closing leaves a caller with one alone.
-    @ObservationIgnored public internal(set) var handoffs: [UUID: String] = [:]
+    public internal(set) var interventions: [UUID: AgentIntervention] = [:]
+    @ObservationIgnored var transferOffer: AgentTransferOffer?
+    @ObservationIgnored var receivedTransfer = false
 
     /// The name a new connection passes as `workspace` to reattach it.
     public var workspaceName: String { workspace ?? label }
@@ -61,6 +68,35 @@ public final class AgentCaller {
         self.loginSpaceID = loginSpaceID
         self.folderID = folderID
         self.profile = profile
+    }
+}
+
+public struct AgentIntervention: Identifiable {
+    public let id: UUID
+    public let tabID: UUID
+    public let workspace: String
+    public let reason: String
+    public internal(set) var completed: Bool
+}
+
+struct AgentTransferOffer {
+    let code: UUID
+    let tabID: UUID
+    let expires: ContinuousClock.Instant
+}
+
+public enum AgentTransferError: LocalizedError, Equatable {
+    case unsafeWorkspace, occupiedRecipient, unavailableOffer
+
+    public var errorDescription: String? {
+        switch self {
+        case .unsafeWorkspace:
+            return "Transfer requires one loaded tab, no handoffs, and an idle connection. It includes the workspace's entire website data store."
+        case .occupiedRecipient:
+            return "Accept from a different connection with no workspace."
+        case .unavailableOffer:
+            return "Transfer offer is invalid, expired, or no longer available."
+        }
     }
 }
 
@@ -169,7 +205,47 @@ extension TabsController {
             endAgentCaller(id)
             return
         }
+        caller.transferOffer = nil
         caller.isDetached = true
+    }
+
+    private func reassignAgentCaller(_ caller: AgentCaller, to session: String) {
+        agentCallers.removeValue(forKey: caller.id)
+        caller.transferOffer = nil
+        caller.receivedTransfer = false
+        caller.id = session
+        caller.isDetached = false
+        agentCallers[session] = caller
+    }
+
+    /// Offers the whole single-tab workspace without copying its store or replacing the page.
+    public func offerAgentTransfer(from session: String, now: ContinuousClock.Instant = .now) throws -> UUID {
+        guard let caller = agentCallers[session], let tabID = transferableTab(of: caller) else {
+            throw AgentTransferError.unsafeWorkspace
+        }
+        let code = UUID()
+        caller.transferOffer = AgentTransferOffer(code: code, tabID: tabID, expires: now.advanced(by: .seconds(120)))
+        return code
+    }
+
+    public func acceptAgentTransfer(_ code: UUID, to session: String, now: ContinuousClock.Instant = .now) throws -> AgentCaller {
+        guard agentCallers[session] == nil else { throw AgentTransferError.occupiedRecipient }
+        guard let caller = agentCallers.values.first(where: { $0.transferOffer?.code == code }),
+              let offer = caller.transferOffer, now < offer.expires else {
+            throw AgentTransferError.unavailableOffer
+        }
+        guard transferableTab(of: caller) == offer.tabID else { throw AgentTransferError.unsafeWorkspace }
+        reassignAgentCaller(caller, to: session)
+        caller.receivedTransfer = true
+        return caller
+    }
+
+    private func transferableTab(of caller: AgentCaller) -> UUID? {
+        let open = agentTabs(of: caller)
+        guard !caller.isDetached, caller.callsInFlight == 0, open.count == 1,
+              let tabID = open.first, session(for: tabID)?.webView != nil,
+              agentHandoffs(of: caller).isEmpty else { return nil }
+        return tabID
     }
 
     /// The caller whose workspace is `name`, moved to `session` when it is detached or its
@@ -178,15 +254,16 @@ extension TabsController {
         guard let caller = agentCallers.values.first(where: { $0.workspaceName.caseInsensitiveCompare(name) == .orderedSame })
         else { return nil }
         if caller.id == session { return caller }
-        guard caller.isDetached || !isLive(caller.id) else { throw AgentCallerError.workspaceInUse(caller.workspaceName) }
+        if let offer = caller.transferOffer, offer.expires <= .now { caller.transferOffer = nil }
+        // POST-only clients have no stream. An explicit transfer must still give the recipient
+        // exclusive ownership until it detaches or transfers the workspace again.
+        guard caller.callsInFlight == 0,
+              caller.isDetached || (!caller.receivedTransfer && caller.transferOffer == nil && !isLive(caller.id)) else { throw AgentCallerError.workspaceInUse(caller.workspaceName) }
         guard tree.item(caller.folderID) != nil else {
             endAgentCaller(caller.id)
             return nil
         }
-        agentCallers.removeValue(forKey: caller.id)
-        caller.id = session
-        caller.isDetached = false
-        agentCallers[session] = caller
+        reassignAgentCaller(caller, to: session)
         return caller
     }
 
@@ -204,15 +281,35 @@ extension TabsController {
 
     /// `caller`'s tabs handed to the person and still open, with why.
     public func agentHandoffs(of caller: AgentCaller) -> [UUID: String] {
-        let open = Set(agentTabs(of: caller))
-        caller.handoffs = caller.handoffs.filter { open.contains($0.key) }
-        return caller.handoffs
+        agentInterventions(of: caller).reduce(into: [:]) { $0[$1.tabID] = $1.reason }
     }
 
-    /// Hands `itemID` to the person, or takes it back with a nil `reason`.
+    public func agentInterventions(of caller: AgentCaller) -> [AgentIntervention] {
+        agentTabs(of: caller).compactMap { caller.interventions[$0] }
+    }
+
+    public var pendingAgentInterventions: [AgentIntervention] {
+        agentCallers.values.sorted { $0.label < $1.label }
+            .flatMap { agentInterventions(of: $0).filter { !$0.completed } }
+    }
+
+    /// Hands the tab to the person, or releases its protection with a nil reason.
     public func setAgentHandoff(_ itemID: UUID, of caller: AgentCaller, reason: String?) {
+        guard agentCallers[caller.id] === caller, agentTabs(of: caller).contains(itemID) else { return }
+        caller.transferOffer = nil
         session(for: itemID)?.handoffChanged(toPerson: reason != nil)
-        caller.handoffs[itemID] = reason
+        caller.interventions = caller.interventions.filter { tree.item($0.key) != nil }
+        caller.interventions[itemID] = reason.map {
+            AgentIntervention(id: UUID(), tabID: itemID, workspace: caller.label, reason: $0, completed: false)
+        }
+    }
+
+    public func completeAgentIntervention(_ entry: AgentIntervention) {
+        guard let caller = agentCaller(owning: entry.tabID),
+              caller.interventions[entry.tabID]?.id == entry.id,
+              caller.interventions[entry.tabID]?.completed == false else { return }
+        caller.interventions[entry.tabID]?.completed = true
+        session(for: entry.tabID)?.agentObservation?.record(.interventionCompleted)
     }
 
     /// A link that shows `itemID` in a window, for an agent to give the person. It is served by
@@ -234,14 +331,26 @@ extension TabsController {
         let store = caller.profile.dataStore.httpCookieStore
         var copied = 0
         for cookie in await source.dataStore.httpCookieStore.allCookies() {
-            if let host, !host.isEmpty {
-                let cookieDomain = cookie.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
-                guard cookieDomain == host || cookieDomain.hasSuffix("." + host) || host.hasSuffix("." + cookieDomain) else { continue }
-            }
+            if let host, !host.isEmpty, !Self.agentCookieDomain(cookie.domain, relatesTo: host) { continue }
             await store.setCookie(cookie)
             copied += 1
         }
         return copied
+    }
+
+    /// Counts cookie-domain matches using the same scope as refreshAgentLogins.
+    /// A nil source count means there is no accessible logins space.
+    public func agentSiteCookieCounts(_ caller: AgentCaller, host: String) async -> (workspace: Int, source: Int?) {
+        let workspace = await caller.profile.dataStore.httpCookieStore.allCookies()
+        let workspaceCount = workspace.filter { Self.agentCookieDomain($0.domain, relatesTo: host) }.count
+        guard let id = caller.loginSpaceID, let source = profile(forSpace: id) else { return (workspaceCount, nil) }
+        let sourceCookies = await source.dataStore.httpCookieStore.allCookies()
+        return (workspaceCount, sourceCookies.filter { Self.agentCookieDomain($0.domain, relatesTo: host) }.count)
+    }
+
+    private static func agentCookieDomain(_ domain: String, relatesTo host: String) -> Bool {
+        let cookieDomain = domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+        return cookieDomain == host || cookieDomain.hasSuffix("." + host) || host.hasSuffix("." + cookieDomain)
     }
 
     /// Shows `itemID`, an Agent space tab, in `window`: the hand-off link's target.

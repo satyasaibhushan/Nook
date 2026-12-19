@@ -44,19 +44,45 @@ extension BrowserManager {
         return view
     }
 
-    /// Puts an agent page in the active window's hidden host when no open window holds it; a
-    /// window that shows the Agent space takes it from there itself. Pages stay until their
-    /// caller parks, so every tab a caller used lately keeps rendering, whoever else is busy.
+    /// An existing window can host an agent page even when it is occluded. A minimized or
+    /// ordered-out window cannot, and a private window must never host the Agent space.
+    private func agentHostWindows() -> [NSWindow] {
+        guard let registry = windowRegistry else { return [] }
+        let preferred = registry.mostRecentRegularWindow?.window
+        let others = registry.windows.values.filter { !$0.isIncognito }.compactMap(\.window)
+        return ([preferred].compactMap { $0 } + others.filter { $0 !== preferred })
+            .filter { $0.isVisible && !$0.isMiniaturized && $0.contentView != nil }
+    }
+
+    /// Leaves compositor-owned views alone. Only the offscreen host can be moved by an agent.
     func hostAgentPage(_ session: PageSession) {
-        guard let view = session.webView,
-              let window = windowRegistry?.mostRecentRegularWindow?.window,
-              let content = window.contentView else { return }
+        guard let view = session.webView else { return }
+        let windows = agentHostWindows()
         let viewport = tabs.agentCaller(owning: session.itemID)?.viewport
-        // Already in a window that is still open; a closed one no longer renders it.
-        if let current = view.window, current === window || current.isVisible || current.isMiniaturized {
-            if let host = view.superview as? AgentPageHostView { Self.size(view, in: host, to: viewport) }
-            return
+        if let current = view.window {
+            guard let host = view.superview as? AgentPageHostView else { return }
+            if windows.contains(where: { $0 === current }) || windows.isEmpty {
+                Self.size(view, in: host, to: viewport)
+                return
+            }
         }
+        guard let content = windows.first?.contentView else { return }
+        Self.attach(view, to: content, viewport: viewport)
+    }
+
+    /// Re-enter WebKit's window lifecycle on the same view. Prefer another eligible window
+    /// when available. The offscreen host cannot take input and no window is ordered or activated.
+    func recoverAgentRendering(_ session: PageSession) -> Bool {
+        guard let view = session.webView, let caller = tabs.agentCaller(owning: session.itemID),
+              view.superview is AgentPageHostView || view.superview == nil else { return false }
+        let windows = agentHostWindows()
+        let window = windows.first(where: { $0 !== view.window }) ?? windows.first
+        guard let content = window?.contentView else { return false }
+        Self.attach(view, to: content, viewport: caller.viewport)
+        return true
+    }
+
+    private static func attach(_ view: WKWebView, to content: NSView, viewport: CGSize?) {
         let host = content.subviews.first { $0 is AgentPageHostView } ?? {
             let host = AgentPageHostView(frame: content.bounds.offsetBy(dx: -AgentPageHostView.offset, dy: 0))
             host.autoresizingMask = [.width, .height]
@@ -67,6 +93,7 @@ extension BrowserManager {
             content.addSubview(host, positioned: .below, relativeTo: nil)
             return host
         }()
+        view.removeFromSuperview()
         host.addSubview(view)
         Self.size(view, in: host, to: viewport)
     }

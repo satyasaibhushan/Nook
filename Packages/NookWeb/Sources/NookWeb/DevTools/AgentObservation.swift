@@ -4,6 +4,7 @@ import Foundation
 
 public struct AgentObservationEvent: DevLogEntry, Sendable {
     public enum Kind: String, CaseIterable, Sendable {
+        case interventionCompleted
         case navigationStarted, navigationCommitted, navigationFinished, navigationFailed, addressChanged
         case domChanged, alertAppeared, alertUpdated, alertDisappeared
         case statusAppeared, statusUpdated, statusDisappeared, busyStarted, busyEnded

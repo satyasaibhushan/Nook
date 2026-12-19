@@ -248,9 +248,8 @@ final class DevMCPServer {
         let result: [String: Any]
         switch method {
         case "initialize":
-            if let client = (params["clientInfo"] as? [String: Any])?["name"] as? String, !client.isEmpty {
-                clientNames[session] = client
-            }
+            let client = (params["clientInfo"] as? [String: Any])?["name"] as? String
+            clientNames[session] = client?.nilIfEmpty ?? "Agent"
             let spaces = browserManager?.tabs.agentLoginChoices ?? []
             result = [
                 "protocolVersion": params["protocolVersion"] as? String ?? "2025-06-18",
@@ -450,11 +449,26 @@ final class DevMCPServer {
         ),
         AIToolDefinition(
             name: "handoff",
-            description: "Hand a tab to the person when only they can go on: a sign-in, a captcha, a two-factor prompt, a payment or a choice. Returns a link that opens the tab in their Nook window; show it to them as the Markdown link given, with reason. The tab stays open, with its cookies, even if this connection drops, until release: true or the person closes it. Continue in the same tab once they say they are done.",
+            description: "Hand a tab to the person when only they can go on: a sign-in, a captcha, a two-factor prompt, a payment or a choice. Returns a link that opens the tab in their Nook window; show it to them as the Markdown link given, with reason. The tab stays open, with its cookies, even if this connection drops, until release: true or the person closes it. The person can mark it done in Nook’s Interventions menu. Wait for interventionCompleted with wait_for_change using the handoff cursor. Check handoff_status before release.",
             parameters: ["type": "object", "properties": [
                 "reason": ["type": "string", "description": "What the person should do in the tab, in a sentence."],
                 "release": ["type": "boolean", "description": "Take the tab back: idle closing applies to it again."]
             ]]
+        ),
+        AIToolDefinition(
+            name: "handoff_status",
+            description: "List pending and completed interventions for this connection. Completion leaves the tab protected until handoff release: true.",
+            parameters: ["type": "object", "properties": [:]]
+        ),
+        AIToolDefinition(
+            name: "offer_transfer",
+            description: "Opt in to transferring your live single-tab workspace, including its entire website data store. The intended local agent must pass the one-time code to accept_transfer within two minutes. Keep the code private. After acceptance you lose access to the workspace.",
+            parameters: ["type": "object", "properties": [:]]
+        ),
+        AIToolDefinition(
+            name: "accept_transfer",
+            description: "Claim a local transfer explicitly offered by another agent. Use a connection with no workspace. You take sole ownership of the existing live tab and its website data store.",
+            parameters: ["type": "object", "properties": ["code": ["type": "string"]], "required": ["code"]]
         ),
         AIToolDefinition(
             name: "refresh_logins",
@@ -467,6 +481,26 @@ final class DevMCPServer {
             parameters: ["type": "object", "properties": [
                 "actionId": ["type": "string", "description": "The action UUID."]
             ], "required": ["actionId"]]
+        ),
+        AIToolDefinition(
+            name: "session_status",
+            description: "Count cookies in the workspace and its logins source whose domains match the selected tab's loaded site, including related parent and subdomains. Returns counts only. Sign-in status remains unknown.",
+            parameters: ["type": "object", "properties": [:] as [String: Any]]
+        ),
+        AIToolDefinition(
+            name: "refresh_site_session",
+            description: "Run refresh_logins scoped to the selected tab's loaded site. Copies related cookies from the workspace's logins source without reloading. Returns a count. Sign-in status remains unknown.",
+            parameters: ["type": "object", "properties": [:] as [String: Any]]
+        ),
+        AIToolDefinition(
+            name: "fillSecret",
+            description: "Fill one empty, visible password field in the main document with an existing Job-Prep ATS Keychain entry. Use a trusted HTTPS site in a workspace that has never used evaluate. The exact origin must match, using the default HTTPS port. Nook does not submit. The site and any script with access to the document can read the field. After a write is attempted, MCP evaluate stays disabled in the workspace and developer console and network capture stay paused for the filled tab.",
+            parameters: ["type": "object", "additionalProperties": false,
+                         "required": ["origin", "account", "selector"], "properties": [
+                "origin": ["type": "string", "description": "Exact HTTPS origin of the selected tab."],
+                "account": ["type": "string", "description": "Email of the existing Job-Prep ATS account."],
+                "selector": ["type": "string", "description": "CSS selector matching exactly one password input in the main document."]
+            ]]
         ),
         AIToolDefinition(
             name: "clear_page_cache",
@@ -483,9 +517,10 @@ final class DevMCPServer {
          "inputSchema": agentSchema($0)]
     }
     /// Tools that act on an element and report what followed; see DevMCPActions.
-    private static let actionNames: Set<String> = ["clickElement", "fill", "press", "uploadFile"]
+    private static let actionNames: Set<String> = ["clickElement", "fill", "press", "uploadFile", "fillSecret"]
 
     /// Tools that act on no single tab of the connection, so they take no `tab`.
+    private static let connectionTools: Set<String> = ["handoff_status", "offer_transfer", "accept_transfer"]
     private static let untabbedTools: Set<String> = ["getTabList", "switchTab", "pick", "selection", "pages", "clear_page_cache", "check_urls", "viewport", "action_receipt", "tab_context"]
     private static let openingTools: Set<String> = ["navigateToURL", "createTab"]
 
@@ -494,6 +529,10 @@ final class DevMCPServer {
     /// stay as they are.
     private static func agentSchema(_ tool: AIToolDefinition) -> [String: Any] {
         guard var properties = tool.parameters["properties"] as? [String: Any] else { return tool.parameters }
+        if connectionTools.contains(tool.name) { return tool.parameters }
+        if openingTools.contains(tool.name) || ["reload", "wait_for_load"].contains(tool.name) {
+            properties["allowInteractive"] = ["type": "boolean", "description": "Return as soon as the committed document is interactive and rendering. Use expect to verify the specific content you need. Default waits for load."]
+        }
         if tool.name == "clickElement" { properties.merge(clickProperties) { $1 } }
         if tool.name == "expect" {
             properties["actionId"] = ["type": "string", "description": "Verify this pending action UUID on its original tab. Choose a condition that establishes the intended result. An unmet condition leaves it pending."]
@@ -534,7 +573,7 @@ final class DevMCPServer {
         "evaluate", "executeJavaScript", "selection", "pick", "snapshot", "console", "network", "blocker_log",
         "pages", "getTabList", "readPageContent", "getInteractiveElements", "extractStructuredData",
         "searchInPage", "summarizePage", "getSelectedText", "clickElement", "fill", "press", "uploadFile", "expect",
-        "lookup", "tab_context",
+        "lookup", "tab_context", "handoff_status",
     ]
 
     private static func markPageContent(_ result: [String: Any]) -> [String: Any] {
@@ -552,7 +591,18 @@ final class DevMCPServer {
     /// A cancel (-999) means a newer navigation took over, and 102 is a response handed to
     /// downloads; neither is a failure the agent should act on.
     static func failedLoad(_ session: PageSession) -> String? {
-        guard case .didFailProvisionalNavigation(let error) = session.loadingState else { return nil }
+        let error: Error
+        let provisional: Bool
+        switch session.loadingState {
+        case .didFailProvisionalNavigation(let failure):
+            error = failure
+            provisional = true
+        case .didFail(let failure):
+            error = failure
+            provisional = false
+        default:
+            return nil
+        }
         let nsError = error as NSError
         if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCancelled { return nil }
         if nsError.domain == "WebKitErrorDomain", nsError.code == 102 { return nil }
@@ -561,18 +611,38 @@ final class DevMCPServer {
         let blocked = nsError.domain == "WebKitErrorDomain" && nsError.code == 104
         let reason = blocked ? "blocked by the content blocker" : nsError.localizedDescription.trimmingCharacters(in: CharacterSet(charactersIn: "."))
         let shown = session.webView?.url?.absoluteString ?? ""
+        if !provisional { return "Failed while loading \(attempted): \(reason)." }
         return "Failed to load \(attempted): \(reason). The tab still shows \(shown.isEmpty ? "a blank page" : shown)."
     }
 
-    /// Waits for `session`'s load and says how it ended: loaded with its address and title, failed
-    /// (a load that never committed leaves the previous page, which the agent must not read as
-    /// the new one), or still loading.
-    private func loadResult(_ session: PageSession, timeout: Double, startGrace: Duration) async -> [String: Any] {
-        let done = await session.waitForLoad(timeout: .seconds(timeout), startGrace: startGrace)
+    private func loadResult(
+        _ session: PageSession, timeout: Double, startGrace: Duration, expectsNavigation: Bool,
+        allowInteractive: Bool, browserManager: BrowserManager
+    ) async -> [String: Any] {
+        let readiness = await session.agentLoadReadiness(
+            timeout: .seconds(timeout), startGrace: startGrace, expectsNavigation: expectsNavigation,
+            allowInteractive: allowInteractive, recover: { browserManager.recoverAgentRendering(session) }
+        )
         let shown = session.webView?.url?.absoluteString ?? session.url.absoluteString
-        guard done else { return text("Still loading after \(Int(timeout))s: \(shown)", error: true) }
-        if let failure = Self.failedLoad(session) { return text(failure, error: true) }
-        return text("Loaded: \(shown) | \(session.webView?.title ?? session.title)")
+        let title = session.webView?.title ?? session.title
+        switch readiness {
+        case .navigationFailed:
+            if let failure = Self.failedLoad(session) { return text(failure, error: true) }
+            // WebKit also reports cancellation or a download handoff through its failure delegate.
+            return text("Loaded: \(shown) | \(title)")
+        case .finished:
+            return text("Loaded: \(shown) | \(title)")
+        case .interactive:
+            return text("Interactive (load still in progress): \(shown) | \(title)")
+        case .uncommitted:
+            return text("No new document committed after \(Int(timeout))s. The tab may still show its previous page.", error: true)
+        case .parsing:
+            return text("The new document committed but is still parsing after \(Int(timeout))s: \(shown)", error: true)
+        case .renderingUnavailable:
+            return text("The page's rendering did not become responsive: \(shown)", error: true)
+        case .interrupted:
+            return text("The page changed or became unavailable while checking load readiness.", error: true)
+        }
     }
 
     func text(_ s: String, error: Bool = false) -> [String: Any] {
@@ -698,6 +768,18 @@ final class DevMCPServer {
                 return await updateReceipt(reservation, evidence: .preflightFailed,
                                            report: text(error.localizedDescription, error: true))
             }
+            if name == "fillSecret" {
+                guard let view = page.webView else {
+                    page.endAgentInput(succeeded: false)
+                    return await updateReceipt(reservation, evidence: .preflightFailed, report: text("No active tab.", error: true))
+                }
+                let result = await fillATSSecret(args, session: page, view: view, caller: caller)
+                page.endAgentInput(succeeded: result.error == nil)
+                let evidence: DevMCPReceipt.Evidence = result.error == nil ? .actionReturned
+                    : (result.attempted ? .dispatchUncertain : .preflightFailed)
+                return await updateReceipt(reservation, evidence: evidence,
+                                           report: text(result.error ?? "Filled the password field.", error: result.error != nil))
+            }
             do {
                 report = try await runAction(name, args, session: page, caller: caller, tabs: browser.tabs)
                 page.endAgentInput(succeeded: true)
@@ -754,6 +836,35 @@ final class DevMCPServer {
         }
     }
 
+    private func fillATSSecret(_ args: [String: Any], session: PageSession, view: WKWebView,
+                               caller: AgentCaller) async -> (error: String?, attempted: Bool) {
+        guard Set(args.keys).isSubset(of: ["origin", "account", "selector", "tab", "workspace", "actionId"]),
+              let rawOrigin = args["origin"] as? String,
+              let origin = ATSSecretOrigin(rawOrigin, originOnly: true),
+              let account = args["account"] as? String, let selector = args["selector"] as? String else {
+            return ("Pass origin, account and selector.", false)
+        }
+        guard !caller.evaluatedJavaScript, !caller.secretFillInProgress else {
+            return ("fillSecret requires a workspace without prior evaluate calls or another fill in progress.", false)
+        }
+        caller.secretFillInProgress = true
+        defer { caller.secretFillInProgress = false }
+        var attempted = false
+        let navigation = session.loadingNavigationID
+        let error = await ATSSecretFill.run(origin: origin, account: account, selector: selector, view: view,
+            isCurrent: {
+                (try? session.requireAgentControl()) != nil &&
+                    session.controller?.agentCaller(owning: session.itemID) === caller &&
+                    session.webView === view && session.loadingNavigationID == navigation &&
+                    session.loadingState == .didFinish && !view.isLoading && view.hasOnlySecureContent
+            }, beforeWrite: {
+                attempted = true
+                caller.attemptedSecretWrite = true
+                session.pauseAgentSecretCapture()
+            })
+        return (error, attempted)
+    }
+
     private func callTool(_ rawName: String, _ args: [String: Any], session sessionID: String) async -> [String: Any] {
         // The chat's executeJavaScript evaluates an expression, so `return` (which
         // every agent writes) is a syntax error. Here it is another name for
@@ -771,6 +882,41 @@ final class DevMCPServer {
         }
         // Everything but pick and selection works in the Agent space, whatever the window shows,
         // through a regular window: a private one holds no Agent space. No window is ever opened.
+        if Self.connectionTools.contains(name), let bm = browserManager {
+            do {
+                switch name {
+                case "handoff_status":
+                    guard let caller = bm.tabs.agentCallers[sessionID], !caller.isDetached else { return text("[]") }
+                    return text(json(bm.tabs.agentInterventions(of: caller).map { entry in
+                        [
+                            "id": entry.id.uuidString,
+                            "tabID": entry.tabID.uuidString,
+                            "tab": bm.tabs.agentTabName(entry.tabID, of: caller).map { $0 as Any } ?? NSNull(),
+                            "reason": entry.reason,
+                            "status": entry.completed ? "completed" : "pending"
+                        ] as [String: Any]
+                    }))
+                case "offer_transfer":
+                    guard clientNames[sessionID] != nil else { return text("Initialize the connection first.", error: true) }
+                    let code = try bm.tabs.offerAgentTransfer(from: sessionID)
+                    return text(json(["code": code.uuidString, "expiresInSeconds": 120]))
+                default:
+                    guard clientNames[sessionID] != nil else { return text("Initialize the connection first.", error: true) }
+                    guard let raw = args["code"] as? String, let code = UUID(uuidString: raw) else {
+                        return text("Pass the code from offer_transfer.", error: true)
+                    }
+                    let caller = try bm.tabs.acceptAgentTransfer(code, to: sessionID)
+                    // Rehost a parked page and restart its idle timer for the new connection.
+                    caller.isParked = false
+                    if let tab = bm.tabs.agentCurrentTab(of: caller) {
+                        bm.tabs.selectForAgent(tab, makeCurrent: false)
+                    }
+                    return text(json(["workspace": caller.workspaceName]))
+                }
+            } catch {
+                return text(error.localizedDescription, error: true)
+            }
+        }
         let forPerson = Self.humanTools.contains(name)
         let active = humanWindow
         guard let bm = browserManager,
@@ -814,8 +960,8 @@ final class DevMCPServer {
             let selected = tabName == nil ? caller.flatMap(bm.tabs.agentCurrentTab(of:)) : target
             if let caller {
                 let opensNew = name == "navigateToURL" && tabName == nil && args["newTab"] as? Bool == true
-                if !opensNew, let id = selected, caller.handoffs[id] != nil || sequenceTabs.contains(id),
-                   ["navigateToURL", "fillField", "reload", "set_blocking", "evaluate", "guide"].contains(name) {
+                if !opensNew, let id = selected, caller.interventions[id] != nil || sequenceTabs.contains(id),
+                   ["navigateToURL", "fillField", "reload", "set_blocking", "evaluate", "guide", "refresh_site_session"].contains(name) {
                     if sequenceTabs.contains(id) { return text("A sequence is active on this tab.", error: true) }
                     return text("Input paused for the person. Wait for them to finish, then inspect the tab again.", error: true)
                 }
@@ -852,9 +998,11 @@ final class DevMCPServer {
                 guard Self.openingTools.contains(name), !r.isError, let caller, (args["url"] as? String)?.isEmpty == false,
                       let id = tabName.flatMap({ bm.tabs.agentTab(named: $0, of: caller) }) ?? bm.tabs.agentCurrentTab(of: caller),
                       let opened = bm.tabs.session(for: id) else { return text(r.content, error: r.isError) }
+                bm.hostAgentPage(opened)
                 // A tab just made has not started its load when the call returns.
                 let grace: Duration = opened.loadingState == .idle ? .milliseconds(500) : .zero
-                return await loadResult(opened, timeout: Self.toolTimeout - 10, startGrace: grace)
+                return await loadResult(opened, timeout: Self.toolTimeout - 10, startGrace: grace,
+                                        expectsNavigation: true, allowInteractive: args["allowInteractive"] as? Bool == true, browserManager: bm)
             }
             if observes {
                 let id = target ?? caller.flatMap(bm.tabs.agentCurrentTab(of:))
@@ -876,8 +1024,43 @@ final class DevMCPServer {
             }
 
             switch name {
+            case "session_status", "refresh_site_session":
+                guard let caller, let session, let wv = webView, let url = wv.url,
+                      let host = url.host?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ". ")),
+                      !host.isEmpty,
+                      url.scheme == "https" || url.scheme == "http",
+                      session.loadingState == .didFinish, !wv.isLoading else {
+                    return text("Select a loaded web tab.", error: true)
+                }
+                let navigation = session.loadingNavigationID
+                let sourceConfigured = caller.logins != nil
+                var result: [String: Any] = [
+                    "host": host,
+                    "signIn": "unknown",
+                    "loginsSourceConfigured": sourceConfigured
+                ]
+                if name == "refresh_site_session" {
+                    guard sourceConfigured else {
+                        return text("This workspace has no logins source. Sign-in status is unknown.", error: true)
+                    }
+                    result["copiedCookies"] = try await bm.tabs.refreshAgentLogins(caller, domain: host)
+                } else {
+                    let counts = await bm.tabs.agentSiteCookieCounts(caller, host: host)
+                    result["workspaceCookies"] = counts.workspace
+                    result["sourceCookies"] = counts.source.map { $0 as Any } ?? NSNull()
+                }
+                let unchanged = session.webView === wv && session.loadingNavigationID == navigation &&
+                    wv.url == url && !wv.isLoading
+                result["tabChangedDuringCheck"] = !unchanged
+                if name == "refresh_site_session" { result["reloadNeeded"] = true }
+                return text(json(result))
+
             case "evaluate":
                 guard let wv = webView else { return text("No active tab", error: true) }
+                guard let caller, !caller.secretFillInProgress, !caller.attemptedSecretWrite else {
+                    return text("Evaluate is unavailable in this workspace because of fillSecret.", error: true)
+                }
+                caller.evaluatedJavaScript = true
                 let code = args["code"] as? String ?? ""
                 let world: WKContentWorld = args["world"] as? String == "isolated" ? .defaultClient : .page
                 var saveURL: URL?
@@ -1035,6 +1218,9 @@ final class DevMCPServer {
                 return text(json(result))
 
             case "console", "network":
+                if session?.agentSecretCapturePaused == true {
+                    return text("Capture is paused for fillSecret on this tab.", error: true)
+                }
                 guard let capture = session?.devCapture else {
                     return text("No capture for this tab. Reload it: it loaded before Developer Mode turned on.", error: true)
                 }
@@ -1073,9 +1259,10 @@ final class DevMCPServer {
                 if name == "reload" { session.refresh() }
                 // Clamped below the outer deadline: an uncapped timeout: 60 would be cut off
                 // by withTimeout at 30s as a confusing -32001 instead of this tool's own answer.
-                let timeout = min((args["timeout"] as? NSNumber)?.doubleValue ?? 20, Self.toolTimeout - 5)
+                let timeout = max(0, min((args["timeout"] as? NSNumber)?.doubleValue ?? 20, Self.toolTimeout - 5))
                 // A load a click asked for may not have started yet.
-                return await loadResult(session, timeout: timeout, startGrace: name == "reload" ? .zero : .milliseconds(300))
+                return await loadResult(session, timeout: timeout, startGrace: name == "reload" ? .zero : .milliseconds(300),
+                                        expectsNavigation: name == "reload", allowInteractive: args["allowInteractive"] as? Bool == true, browserManager: bm)
 
             case "blocker_status":
                 let cb = bm.contentBlockerManager
@@ -1150,11 +1337,14 @@ final class DevMCPServer {
                     return text("Pass reason: what the person should do in the tab.", error: true)
                 }
                 bm.tabs.setAgentHandoff(id, of: caller, reason: reason)
+                let cursor = bm.tabs.session(for: id)?.agentObservation?.cursor
+                let wait = cursor.map { "Wait with wait_for_change, kinds: [\"interventionCompleted\"], cursor: \($0)." } ?? ""
                 let link = TabsController.agentTabLink(id, port: Self.port.rawValue)
                 let host = (bm.tabs.session(for: id)?.url ?? bm.tabs.item(id)?.url)?.host ?? "the tab"
                 return text("""
                     Handed \(which) to the person. Show them this, as is:
                     \(reason) [Open \(host) in Nook](\(link))
+                    The person can mark it done in Nook’s Interventions menu. Check handoff_status for completion. \(wait)
                     The tab stays open in workspace \(caller.workspaceName) until handoff release: true or the person closes it. If the link does nothing, they can open the Agent space and the folder \(caller.label).
                     """)
 

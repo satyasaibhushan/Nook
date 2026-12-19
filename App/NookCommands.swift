@@ -363,6 +363,21 @@ struct NookCommands: Commands {
                 .keyboardShortcut("t", modifiers: [.command, .shift])
             }
 
+            CommandMenu("Interventions") {
+                let pending = browserManager.tabs.pendingAgentInterventions
+                if pending.isEmpty {
+                    Text("No pending interventions")
+                }
+                ForEach(pending) { entry in
+                    Menu {
+                        Button("Open Tab") { _ = browserManager.showAgentTab(entry.tabID) }
+                        Button("Mark Done") { browserManager.tabs.completeAgentIntervention(entry) }
+                    } label: {
+                        Text(verbatim: "\(entry.workspace): \(entry.reason)")
+                    }
+                }
+            }
+
             CommandMenu("Spaces") {
                 Button("Next Space") {
                     if let window = windowRegistry.activeWindow { browserManager.tabs.selectNextSpace(in: window) }

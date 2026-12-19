@@ -324,6 +324,14 @@ public final class PageSession: NSObject, Identifiable {
     public internal(set) var devCapture: DevCapture?
     @ObservationIgnored var observationHistory: AgentObservation?
 
+    public private(set) var agentSecretCapturePaused = false
+
+    /// Drop the current logs and refuse future capture for the lifetime of this tab.
+    public func pauseAgentSecretCapture() {
+        agentSecretCapturePaused = true
+        devCapture = nil
+    }
+
     /// The existing web view. Never creates one.
     public var webView: WKWebView? { primaryWebView }
 

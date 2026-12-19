@@ -21,12 +21,13 @@ import WebKit
 
 /// State of work on a single tab. A completed input still needs a separate outcome check.
 public enum AgentExecutionState: String {
-    case idle, running, pausedByUser, waitingForUser, waitingForPage, completed, cancelled, failed
+    case idle, running, pausedByUser, waitingForUser, readyToResume, waitingForPage, completed, cancelled, failed
 }
 
 extension PageSession {
     public var agentExecutionState: AgentExecutionState {
-        if controller?.agentCaller(owning: itemID)?.handoffs[itemID] != nil {
+        if let intervention = controller?.agentCaller(owning: itemID)?.interventions[itemID] {
+            if intervention.completed { return .readyToResume }
             return personPausedInput ? .pausedByUser : .waitingForUser
         }
         if agentInputInProgress { return .running }
@@ -37,7 +38,7 @@ extension PageSession {
     /// Nook delivers agent clicks straight to WebKit, bypassing the person's event handlers.
     public func personTookControl() {
         guard isAgentPage, let controller, let caller = controller.agentCaller(owning: itemID),
-              caller.handoffs[itemID] == nil else { return }
+              caller.interventions[itemID] == nil else { return }
         controller.setAgentHandoff(itemID, of: caller, reason: "The person took control of this tab.")
         personPausedInput = true
     }
@@ -52,7 +53,7 @@ extension PageSession {
 
     public func requireAgentControl() throws {
         try Task.checkCancellation()
-        guard !interruptedAgentInput, controller?.agentCaller(owning: itemID)?.handoffs[itemID] == nil else {
+        guard !interruptedAgentInput, controller?.agentCaller(owning: itemID)?.interventions[itemID] == nil else {
             throw AgentInputError.page("Input paused for the person. Wait for them to finish, then inspect the tab again.")
         }
     }

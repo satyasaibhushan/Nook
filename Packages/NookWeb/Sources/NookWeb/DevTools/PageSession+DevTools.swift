@@ -25,7 +25,7 @@ extension PageSession {
             DevCaptureScript.setInstalled(on, in: view.configuration.userContentController)
             on ? attachDevCaptureHandler(to: view) : detachDevCaptureHandler(from: view)
         }
-        if on, devCapture == nil, primaryWebView != nil { devCapture = DevCapture() }
+        if on, !agentSecretCapturePaused, devCapture == nil, primaryWebView != nil { devCapture = DevCapture() }
         if !on { devCapture = nil }
     }
 
@@ -35,7 +35,7 @@ extension PageSession {
         controller.add(self, name: DevCaptureScript.handlerName)
         controller.removeScriptMessageHandler(forName: DevPickerScript.handlerName, contentWorld: DevPickerScript.world)
         controller.add(self, contentWorld: DevPickerScript.world, name: DevPickerScript.handlerName)
-        if devCapture == nil { devCapture = DevCapture() }
+        if !agentSecretCapturePaused, devCapture == nil { devCapture = DevCapture() }
     }
 
     func detachDevCaptureHandler(from webView: WKWebView) {

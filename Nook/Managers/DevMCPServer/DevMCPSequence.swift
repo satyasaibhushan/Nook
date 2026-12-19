@@ -66,7 +66,7 @@ extension DevMCPServer {
         }
 
         let tabs = browser.tabs
-        guard let tab, caller.callsInFlight == 1, caller.handoffs[tab] == nil,
+        guard let tab, caller.callsInFlight == 1, caller.interventions[tab] == nil,
               tabs.agentTabs(of: caller).contains(tab), sequenceTabs.insert(tab).inserted else {
             return text("Select an idle, open tab that has not been handed off.", error: true)
         }
@@ -91,7 +91,7 @@ extension DevMCPServer {
         func check() throws {
             try page.requireAgentControl()
             guard tabs.agentCallers[owner] === caller, tabs.agentTabs(of: caller) == order,
-                  tabs.session(for: tab) === page, caller.handoffs[tab] == nil,
+                  tabs.session(for: tab) === page, caller.interventions[tab] == nil,
                   page.webView === view, !view.isLoading, view.url == url, view.title == title,
                   page.loadingNavigationID == navigation, page.agentDialogCount == dialogs else {
                 throw ActionError("pageChanged")

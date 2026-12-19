@@ -173,6 +173,9 @@ extra "Nook/ThirdParty/AdblockRustFFI cargo test" 900 cargo \
 for s in check-redirects check-scriptlet-globals check-extension-compat; do
   extra "scripts/$s.mjs" 120 node node "scripts/$s.mjs"
 done
+for script in scripts/tests/AgentGuidanceCheck.mjs scripts/tests/AgentSequenceScriptCheck.cjs; do
+  extra "$script" 120 node node "$script"
+done
 extra "scripts/tests/history-regression.sh" 300 xcrun /bin/bash scripts/tests/history-regression.sh
 local_only "scripts/tests/check-browser-windows.py" \
   "needs a Debug build in build-prototype and launches app copies through LaunchServices" \

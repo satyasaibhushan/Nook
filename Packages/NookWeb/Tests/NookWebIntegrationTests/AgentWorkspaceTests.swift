@@ -84,6 +84,130 @@ struct AgentWorkspaceTests {
         if mode != .noWindow { #expect(window.selectedItemID == openerID) }
     }
 
+    @Test func provisionalLoadCannotUseAnInteractiveOldDocument() async throws {
+        let fixture = Workspace()
+        defer { fixture.cleanUp() }
+        let caller = try fixture.tabs.startAgentCaller(id: "test", name: "Test", logins: nil)
+        let id = try #require(await fixture.tabs.openAgentTab(blank, for: caller))
+        let page = try #require(fixture.tabs.session(for: id))
+        #expect(await page.waitForLoad(timeout: .seconds(3), startGrace: .milliseconds(100)))
+
+        // The new request has no response yet. The old blank document has already finished.
+        page.loadingState = .didStartProvisionalNavigation
+        let result = await page.agentLoadReadiness(
+            timeout: .milliseconds(20), startGrace: .zero, expectsNavigation: true,
+            probe: { _ in Issue.record("Must not probe the old document"); return .interactive },
+            recover: { Issue.record("Must not recover the old document"); return true }
+        )
+        #expect(result == .uncommitted)
+    }
+
+    @Test func failedLoadsSkipTheRenderProbe() async throws {
+        let fixture = Workspace()
+        defer { fixture.cleanUp() }
+        let caller = try fixture.tabs.startAgentCaller(id: "test", name: "Test", logins: nil)
+        let id = try #require(await fixture.tabs.openAgentTab(blank, for: caller))
+        let page = try #require(fixture.tabs.session(for: id))
+        #expect(await page.waitForLoad(timeout: .seconds(3), startGrace: .milliseconds(100)))
+
+        let error = NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet)
+        for state in [PageSession.LoadingState.didFailProvisionalNavigation(error), .didFail(error)] {
+            page.loadingState = state
+            let result = await page.agentLoadReadiness(
+                timeout: .zero, startGrace: .zero, expectsNavigation: true,
+                probe: { _ in Issue.record("Must not probe a failed navigation"); return .interactive },
+                recover: { Issue.record("Must not recover a failed navigation"); return true }
+            )
+            #expect(result == .navigationFailed)
+        }
+    }
+
+    @Test func committedDocumentCanRenderWhileWaitingForResources() async throws {
+        let fixture = Workspace()
+        defer { fixture.cleanUp() }
+        let caller = try fixture.tabs.startAgentCaller(id: "test", name: "Test", logins: nil)
+        let id = try #require(await fixture.tabs.openAgentTab(blank, for: caller))
+        let page = try #require(fixture.tabs.session(for: id))
+        #expect(await page.waitForLoad(timeout: .seconds(3), startGrace: .milliseconds(100)))
+
+        page.loadingState = .didCommit
+        let interactive = await page.agentLoadReadiness(
+            timeout: .milliseconds(20), startGrace: .zero, expectsNavigation: true,
+            probe: { _ in .interactive }, recover: { false }
+        )
+        #expect(interactive == .interactive)
+
+        var probes = 0
+        let early = await page.agentLoadReadiness(
+            timeout: .seconds(1), startGrace: .zero, expectsNavigation: true, allowInteractive: true,
+            probe: { _ in probes += 1; return probes == 1 ? .parsing : .interactive }, recover: { false }
+        )
+        #expect(early == .interactive && probes == 2)
+
+        let parsing = await page.agentLoadReadiness(
+            timeout: .zero, startGrace: .zero, expectsNavigation: true,
+            probe: { _ in .parsing }, recover: { false }
+        )
+        #expect(parsing == .parsing)
+
+        page.loadingState = .didFinish
+        let finished = await page.agentLoadReadiness(
+            timeout: .zero, startGrace: .zero, expectsNavigation: true,
+            probe: { _ in .interactive }, recover: { false }
+        )
+        #expect(finished == .finished)
+    }
+
+    @Test(arguments: [true, false])
+    func stalledRenderingRetriesTheSameViewOnlyOnce(recovers: Bool) async throws {
+        let fixture = Workspace()
+        defer { fixture.cleanUp() }
+        let caller = try fixture.tabs.startAgentCaller(id: "test", name: "Test", logins: nil)
+        let id = try #require(await fixture.tabs.openAgentTab(blank, for: caller))
+        let page = try #require(fixture.tabs.session(for: id))
+        let view = try #require(page.webView)
+        #expect(await page.waitForLoad(timeout: .seconds(3), startGrace: .milliseconds(100)))
+        let navigation = page.loadingNavigationID
+
+        var probes = 0
+        var recoveries = 0
+        let result = await page.agentLoadReadiness(
+            timeout: .zero, startGrace: .zero, expectsNavigation: true,
+            probe: { candidate in
+                #expect(candidate === view)
+                probes += 1
+                return probes == 2 && recovers ? .interactive : .unavailable
+            },
+            recover: {
+                recoveries += 1
+                return true
+            }
+        )
+        #expect(result == (recovers ? .finished : .renderingUnavailable))
+        #expect(probes == 2)
+        #expect(recoveries == 1)
+        #expect(page.loadingNavigationID == navigation)
+    }
+
+    @Test func newNavigationDuringProbeDiscardsTheSample() async throws {
+        let fixture = Workspace()
+        defer { fixture.cleanUp() }
+        let caller = try fixture.tabs.startAgentCaller(id: "test", name: "Test", logins: nil)
+        let id = try #require(await fixture.tabs.openAgentTab(blank, for: caller))
+        let page = try #require(fixture.tabs.session(for: id))
+        #expect(await page.waitForLoad(timeout: .seconds(3), startGrace: .milliseconds(100)))
+
+        let result = await page.agentLoadReadiness(
+            timeout: .zero, startGrace: .zero, expectsNavigation: true,
+            probe: { _ in
+                page.loadingNavigationID = UUID()
+                return .unavailable
+            },
+            recover: { Issue.record("Must not recover a superseded sample"); return true }
+        )
+        #expect(result == .interrupted)
+    }
+
     @Test func windowStaysWithTheWatchedAgentAndWatchingLeavesCurrentTabsAlone() async throws {
         let fixture = Workspace()
         defer { fixture.cleanUp() }
@@ -228,6 +352,75 @@ struct AgentWorkspaceTests {
         #expect(tabs.agentTabs(of: caller).isEmpty)
     }
 
+    @Test func interventionsStayProtectedAfterCompletion() async throws {
+        let fixture = Workspace()
+        defer { fixture.cleanUp() }
+        let tabs = fixture.tabs
+        let source = try tabs.startAgentCaller(id: "source", name: "Source", logins: nil)
+        let other = try tabs.startAgentCaller(id: "other", name: "Other", logins: nil)
+        let tab = try #require(await tabs.openAgentTab(blank, for: source, name: "task"))
+        let otherTab = try #require(await tabs.openAgentTab(blank, for: other))
+        tabs.setAgentHandoff(tab, of: source, reason: "Make a choice")
+        tabs.setAgentHandoff(otherTab, of: other, reason: "Review a form")
+        let entry = try #require(tabs.agentInterventions(of: source).first)
+        #expect(Set(tabs.pendingAgentInterventions.map(\.tabID)) == [tab, otherTab])
+        let page = try #require(tabs.session(for: tab))
+        let log = try #require(page.agentObservation)
+        let cursor = log.cursor
+        tabs.detachAgentCaller(source.id)
+        tabs.completeAgentIntervention(entry)
+        tabs.completeAgentIntervention(entry)
+        let events = await log.wait(after: cursor, until: .now + .seconds(1), kinds: [.interventionCompleted])
+        #expect(events.events.count == 1)
+        #expect(page.agentExecutionState == .readyToResume)
+        #expect(throws: AgentInputError.self) { try page.requireAgentControl() }
+        #expect(tabs.agentInterventions(of: source).first?.completed == true)
+        #expect(tabs.agentInterventions(of: other).first?.completed == false)
+        #expect(tabs.pendingAgentInterventions.map(\.tabID) == [otherTab])
+        #expect(tabs.closeAgentTabs(of: source) == 0)
+        tabs.setAgentHandoff(tab, of: source, reason: "Review again")
+        tabs.completeAgentIntervention(entry)
+        #expect(tabs.agentInterventions(of: source).first?.completed == false)
+        tabs.setAgentHandoff(tab, of: source, reason: nil)
+        #expect(tabs.closeAgentTabs(of: source) == 1)
+    }
+
+    @Test func transferKeepsThePageAndStoreWithOneOwner() async throws {
+        let fixture = Workspace()
+        defer { fixture.cleanUp() }
+        let tabs = fixture.tabs
+        let source = try tabs.startAgentCaller(id: "source", name: "Source", logins: nil, workspace: "task")
+        let other = try tabs.startAgentCaller(id: "other", name: "Other", logins: nil)
+        let tab = try #require(await tabs.openAgentTab(blank, for: source, name: "work"))
+        let page = try #require(tabs.session(for: tab))
+        let view = try #require(page.webView)
+        let store = source.profile.dataStore
+        let now = ContinuousClock.now
+        let expired = try tabs.offerAgentTransfer(from: "source", now: now)
+        #expect(throws: AgentTransferError.unavailableOffer) {
+            try tabs.acceptAgentTransfer(expired, to: "recipient", now: now.advanced(by: .seconds(120)))
+        }
+        let extra = try #require(await tabs.openAgentTab(blank, for: source))
+        #expect(throws: AgentTransferError.unsafeWorkspace) { try tabs.offerAgentTransfer(from: "source") }
+        #expect(tabs.closeAgentTabs(of: source, only: [extra]) == 1)
+        let code = try tabs.offerAgentTransfer(from: "source")
+        #expect(throws: AgentTransferError.occupiedRecipient) { try tabs.acceptAgentTransfer(code, to: other.id) }
+        source.callsInFlight = 1
+        #expect(throws: AgentTransferError.unsafeWorkspace) { try tabs.acceptAgentTransfer(code, to: "recipient") }
+        source.callsInFlight = 0
+        let recipient = try tabs.acceptAgentTransfer(code, to: "recipient")
+        #expect(tabs.agentCallers["source"] == nil)
+        #expect(tabs.agentCaller(owning: tab) === recipient)
+        #expect(tabs.agentTab(named: "work", of: recipient) == tab)
+        #expect(tabs.session(for: tab)?.webView === view)
+        #expect(recipient.profile.dataStore === store)
+        #expect(other.profile.dataStore !== store)
+        #expect(throws: AgentTransferError.unavailableOffer) { try tabs.acceptAgentTransfer(code, to: "third") }
+        #expect(throws: AgentCallerError.self) {
+            try tabs.adoptAgentCaller(workspace: "task", session: "source") { _ in false }
+        }
+    }
+
     @Test func handedOffTabOpensFromItsLinkInTheAgentSpace() async throws {
         let fixture = Workspace()
         defer { fixture.cleanUp() }
@@ -281,7 +474,13 @@ struct AgentWorkspaceTests {
         await source.dataStore.httpCookieStore.setCookie(HTTPCookie(properties: [
             .name: "other", .value: "x", .domain: "other.test", .path: "/"])!)
 
+        let before = await tabs.agentSiteCookieCounts(caller, host: "workspace.example")
+        #expect(before.workspace == 0 && before.source == 1)
         #expect(try await tabs.refreshAgentLogins(caller, domain: "workspace.example") == 1)
+        let after = await tabs.agentSiteCookieCounts(caller, host: "workspace.example")
+        #expect(after.workspace == 1 && after.source == 1)
+        let differentSite = await tabs.agentSiteCookieCounts(caller, host: "notworkspace.example")
+        #expect(differentSite.workspace == 0 && differentSite.source == 0)
         #expect(caller.profile.dataStore === store)
         #expect(tabs.agentTabs(of: caller) == [id])
         let copied = await values(store.httpCookieStore)
@@ -380,7 +579,7 @@ struct AgentWorkspaceTests {
         #expect(try await view.evaluateJavaScript("window.clicked") as? Bool == false)
         tabs.setAgentHandoff(page.itemID, of: caller, reason: "Review this")
         page.personTookControl()
-        #expect(caller.handoffs[page.itemID] == "Review this")
+        #expect(caller.interventions[page.itemID]?.reason == "Review this")
         #expect(page.agentExecutionState == .waitingForUser)
         tabs.setAgentHandoff(page.itemID, of: caller, reason: nil)
         try page.beginAgentInput()
