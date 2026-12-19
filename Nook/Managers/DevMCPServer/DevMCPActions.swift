@@ -49,7 +49,7 @@ extension DevMCPServer {
     static let checkTools: [AIToolDefinition] = [
         AIToolDefinition(
             name: "expect",
-            description: "Wait until the selected tab meets every condition given, checking every 0.1 s, then answer PASS, or FAIL with the actual values when timeout seconds (default 5, at most 20) pass first. url and title: the page's. state, text, value, count: of the element with ref or selector (the page body for text when neither is given; count includes matches in same-origin frames and open shadow roots). state: visible, hidden (also when absent), attached, detached, enabled, disabled, checked, unchecked, focused or filled. For passwords, cards and one-time codes use state filled. Value checks are unavailable for sensitive fields. Texts match when they contain the expected one, or equal it with exact: true.",
+            description: "Wait until the selected tab meets every condition given, rechecking on page changes and periodically, then answer PASS, or FAIL with the actual values when timeout seconds (default 5, at most 20) pass first. url and title: the page's. state, text, value, count: of the element with ref or selector (the page body for text when neither is given; count includes matches in same-origin frames and open shadow roots). state: visible, hidden (also when absent), attached, detached, enabled, disabled, checked, unchecked, focused or filled. For passwords, cards and one-time codes use state filled. Value checks are unavailable for sensitive fields. Texts match when they contain the expected one, or equal it with exact: true.",
             parameters: ["type": "object", "properties": [
                 "url": ["type": "string"], "title": ["type": "string"],
                 "ref": ["type": "string"], "selector": ["type": "string"],
@@ -328,6 +328,8 @@ extension DevMCPServer {
             if Task.isCancelled { return text("Expectation cancelled.", error: true) }
             do { try check?() }
             catch { return text("Sequence page changed.", error: true) }
+            let observation = session.agentObservation
+            let cursor = observation?.cursor
             failures = []
             let url = session.webView?.url?.absoluteString ?? session.url.absoluteString
             let title = session.webView?.title ?? session.title
@@ -351,7 +353,13 @@ extension DevMCPServer {
                 }
             }
             if failures.isEmpty { break }
-            try? await Task.sleep(for: .milliseconds(100))
+            let now = ContinuousClock.now
+            guard now < deadline else { break }
+            if let observation, let cursor {
+                _ = await observation.wait(after: cursor, until: min(deadline, now + .milliseconds(250)))
+            } else {
+                try? await ContinuousClock().sleep(until: min(deadline, now + .milliseconds(100)))
+            }
         } while ContinuousClock.now < deadline
         let wanted = [wantURL.map { "url \(exact ? "=" : "contains") \($0)" }, wantTitle.map { "title \(exact ? "=" : "contains") \"\($0)\"" },
                       state.map { "\(spec.values.first ?? "") \($0)" }, wantText.map { "text \(exact ? "=" : "contains") \"\($0)\"" },
@@ -401,6 +409,7 @@ extension DevMCPServer {
         let tabs: [UUID]
         let console: Int
         let dialogs: Int
+        let observationCursor: String?
 
         @MainActor init(session: PageSession, tabs: [UUID]) {
             url = session.webView?.url?.absoluteString ?? session.url.absoluteString
@@ -408,6 +417,7 @@ extension DevMCPServer {
             self.tabs = tabs
             console = session.devCapture?.console.lastSeq ?? 0
             dialogs = session.agentDialogCount
+            observationCursor = session.agentObservation?.cursor
         }
     }
 
@@ -450,6 +460,18 @@ extension DevMCPServer {
             if diff.count > 1 {
                 lines += diff.prefix(41).map(String.init)
                 if diff.count > 41 { lines.append("…\(diff.count - 41) more changed lines; call snapshot for the rest") }
+            }
+        }
+        if let cursor = start.observationCursor, let observation = session.agentObservation {
+            let read = observation.read(since: cursor)
+            let kinds = AgentObservationEvent.Kind.allCases.filter { !$0.rawValue.hasPrefix("navigation") }
+            let summaries = kinds.compactMap { kind -> String? in
+                let count = read.events.reduce(0) { $0 + ($1.changes[kind] ?? 0) }
+                return count > 0 ? "\(kind.rawValue) ×\(count)" : nil
+            }
+            if !summaries.isEmpty { lines.append("Observed " + summaries.joined(separator: ", ")) }
+            if !summaries.isEmpty || read.status != .current {
+                lines.append("Read observations with observe and cursor \(cursor).")
             }
         }
         if lines.isEmpty { lines.append("No navigation, new tab, dialog or console error followed.") }

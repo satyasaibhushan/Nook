@@ -322,6 +322,7 @@ public final class PageSession: NSObject, Identifiable {
 
     /// Console and network log while Developer Mode is on; nil otherwise.
     public internal(set) var devCapture: DevCapture?
+    @ObservationIgnored var observationHistory: AgentObservation?
 
     /// The existing web view. Never creates one.
     public var webView: WKWebView? { primaryWebView }
@@ -539,6 +540,7 @@ public final class PageSession: NSObject, Identifiable {
         // Reader) can paint dark backgrounds. The themed background shows only while loading.
         webView.setDrawsPageBackground(true)
         if developerModeOn { attachDevCaptureHandler(to: webView) }
+        attachAgentObservation(to: webView)
         webView.isInspectable = true
         webView.allowsLinkPreview = true
         webView.configuration.preferences.isFraudulentWebsiteWarningEnabled = true
@@ -591,6 +593,8 @@ public final class PageSession: NSObject, Identifiable {
         profileAwaitCancellable = nil
         webStoreHandler = nil
         devCapture = nil
+        observationHistory?.reset(available: false)
+        observationHistory = nil
         resetTranslation()
         loadingState = .idle
         hasPiPActive = false
@@ -637,6 +641,7 @@ public final class PageSession: NSObject, Identifiable {
         attentionControllers.remove(ObjectIdentifier(controller))
         self.controller?.sessionDelegate?.removeWebStoreHandler(from: controller)
         detachDevCaptureHandler(from: webView)
+        detachAgentObservation(from: webView)
         controller.removeScriptMessageHandler(
             forName: AdvancedRulesEngine.messageHandlerName, contentWorld: .page)
 

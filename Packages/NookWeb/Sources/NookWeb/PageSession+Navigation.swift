@@ -19,6 +19,7 @@ extension PageSession: WKNavigationDelegate {
         _ webView: WKWebView,
         didStartProvisionalNavigation navigation: WKNavigation!
     ) {
+        recordAgentObservation(.navigationStarted, in: webView)
         loadingNavigationID = UUID()
         loadingState = .didStartProvisionalNavigation
         blockedURL = nil
@@ -53,6 +54,7 @@ extension PageSession: WKNavigationDelegate {
         didCommit navigation: WKNavigation!
     ) {
         FeedFiltering.flush(in: webView)
+        recordAgentObservation(.navigationCommitted, in: webView)
         loadingState = .didCommit
         loadError = nil
         nookBeganNavigation = false
@@ -101,6 +103,7 @@ extension PageSession: WKNavigationDelegate {
         _ webView: WKWebView,
         didFinish navigation: WKNavigation!
     ) {
+        recordAgentObservation(.navigationFinished, in: webView)
         loadingState = .didFinish
         pdfLoadStateChanged(webView)
         controller?.tabEvents?.tabPropertiesChanged(self, properties: [.loading])
@@ -205,6 +208,7 @@ extension PageSession: WKNavigationDelegate {
         didFail navigation: WKNavigation!,
         withError error: Error
     ) {
+        recordAgentObservation(.navigationFailed, in: webView)
         loadingState = .didFail(error)
 
         updateNavigationStateEnhanced(source: "didFail")
@@ -221,6 +225,7 @@ extension PageSession: WKNavigationDelegate {
 
     // MARK: - Web Process Crash Recovery
     public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if webView === primaryWebView { agentObservation?.reset() }
         let now = Date()
         // Reset crash counter if last crash was more than 30 seconds ago (new crash burst)
         if now.timeIntervalSince(lastWebProcessCrashDate) > 30 {
@@ -272,6 +277,7 @@ extension PageSession: WKNavigationDelegate {
         didFailProvisionalNavigation navigation: WKNavigation!,
         withError error: Error
     ) {
+        recordAgentObservation(.navigationFailed, in: webView)
         loadingState = .didFailProvisionalNavigation(error)
         let attempted = url
         if Self.isBlockedByContentBlocker(error) {

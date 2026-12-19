@@ -196,6 +196,7 @@ extension PageSession {
             return
         }
         if self.url.absoluteString != url.absoluteString {
+            recordAgentObservation(.addressChanged, in: webView)
             let previous = self.url
             self.url = url
             // NOTE: Do NOT call syncTabAcrossWindows here. SPA navigations
@@ -346,6 +347,7 @@ extension PageSession: WKScriptMessageHandler {
     ) {
         // WKScriptMessageHandler callbacks run on main thread; no dispatch needed
 
+        if message.name == AgentObservationScript.handlerName { receiveAgentObservation(message); return }
         // The dev capture handler only appends log lines, so every frame may post to it.
         if message.name == DevCaptureScript.handlerName { receiveDevCapture(message); return }
         if message.name == DevPickerScript.handlerName { receiveDevPick(message); return }
