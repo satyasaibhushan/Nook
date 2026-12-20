@@ -17,6 +17,36 @@ struct AgentWorkspaceTests {
         case noWindow, otherSpace, agentSpace, collapsedAgentSpace
     }
 
+    @Test func verifiesOnlyNewVisibleResultsAndIgnoresUnrelatedRequests() async throws {
+        let fixture = Workspace()
+        defer { fixture.cleanUp() }
+        let tabs = fixture.tabs
+        let caller = try tabs.startAgentCaller(id: "outcome", name: "Outcome", logins: nil)
+        let id = try #require(await tabs.openAgentTab(blank, for: caller))
+        let page = try #require(tabs.session(for: id))
+        let view = try #require(page.webView)
+        #expect(await page.waitForLoad(timeout: .seconds(3), startGrace: .milliseconds(100)))
+        let outcome = try AgentOutcome(["selector": ".status", "text": "Application received"])
+        #expect(throws: AgentOutcome.Failure.invalid) { try AgentOutcome(["text": ""]) }
+        _ = try await view.evaluateJavaScript("document.body.innerHTML = '<div class=status>Pending</div>'")
+        try await outcome.preflight(page)
+        #expect(await outcome.wait(on: page, timeout: .milliseconds(50)) == false)
+        _ = try await view.evaluateJavaScript("setTimeout(() => document.querySelector('.status').innerText='Application received', 70)")
+        #expect(await outcome.wait(on: page, timeout: .seconds(2)))
+        await #expect(throws: AgentOutcome.Failure.alreadyPresent) { try await outcome.preflight(page) }
+        _ = try await view.evaluateJavaScript("document.body.insertAdjacentHTML('beforeend','<div class=status>Duplicate</div>')")
+        await #expect(throws: AgentOutcome.Failure.ambiguous) { try await outcome.preflight(page) }
+        _ = try await view.evaluateJavaScript("document.body.innerHTML = '<div class=status hidden>Application received</div>'")
+        #expect(await outcome.wait(on: page, timeout: .milliseconds(20)) == false)
+        var log = DevLog<DevNetworkEntry>(capacity: 20)
+        log.append(.init(key: "old", kind: "fetch", method: "GET", url: "https://example.org"))
+        let cursor = log.lastSeq
+        log.update(key: "old") { $0.status = 200 }
+        log.append(.init(key: "new", kind: "xhr", method: "POST", url: "https://example.org/?secret"))
+        log.update(key: "new") { $0.status = 422 }
+        #expect(log.actionStatuses(after: cursor) == ["POST 422"])
+    }
+
     @Test func agentAudioStartsMutedBeforeLoadingAndUnmuteIsPerTab() async throws {
         let fixture = Workspace()
         defer { fixture.cleanUp() }

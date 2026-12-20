@@ -538,6 +538,14 @@ final class DevMCPServer {
             properties["actionId"] = ["type": "string", "description": "Verify this pending action UUID on its original tab. Choose a condition that establishes the intended result. An unmet condition leaves it pending."]
         }
         if actionNames.contains(tool.name) {
+            if tool.name != "fillSecret" {
+                properties["verify"] = [
+                    "type": "object", "additionalProperties": false,
+                    "description": "Only dispatch if this exact visible text is absent at the unique CSS selector. Verify the receipt when it appears within five seconds. Otherwise keep it pending and check with expect before any retry.",
+                    "properties": ["selector": ["type": "string"], "text": ["type": "string"]],
+                    "required": ["selector", "text"]
+                ] as [String: Any]
+            }
             properties["actionId"] = ["type": "string", "description": "Optional caller-generated UUID. Save it before calling for recovery after disconnect. Reusing it in this workspace within seven days returns the receipt without dispatching. Nook generates one if omitted."]
         }
         if openingTools.contains(tool.name) {
@@ -780,10 +788,37 @@ final class DevMCPServer {
                 return await updateReceipt(reservation, evidence: evidence,
                                            report: text(result.error ?? "Filled the password field.", error: result.error != nil))
             }
+            let verification: AgentOutcome?
             do {
-                report = try await runAction(name, args, session: page, caller: caller, tabs: browser.tabs)
+                verification = try args["verify"].map { try AgentOutcome($0) }
+                try await verification?.preflight(page)
+                try page.requireAgentControl()
+                guard caller.id == owner, browser.tabs.agentCaller(owning: tab) === caller else {
+                    throw AgentOutcome.Failure.unavailable
+                }
+            } catch {
+                page.endAgentInput(succeeded: false)
+                let failure = error as? AgentOutcome.Failure ?? .unavailable
+                return await updateReceipt(reservation, evidence: .preflightFailed,
+                                           report: text(failure.rawValue, error: true))
+            }
+            let networkCursor = page.devCapture?.network.lastSeq
+            do {
+                var action = try await runAction(name, args, session: page, caller: caller, tabs: browser.tabs)
+                if let verification {
+                    let matched = await verification.wait(on: page)
+                    let owned = caller.id == owner && browser.tabs.agentCaller(owning: tab) === caller
+                    evidence = matched && owned ? .expectationPassed : .expectationUnmet
+                } else {
+                    evidence = .actionReturned
+                }
+                if let networkCursor, let statuses = page.devCapture?.network.actionStatuses(after: networkCursor),
+                   !statuses.isEmpty, var content = action["content"] as? [[String: Any]] {
+                    content.append(["type": "text", "text": "Requests started during action (last 8): " + statuses.joined(separator: ", ")])
+                    action["content"] = content
+                }
+                report = action
                 page.endAgentInput(succeeded: true)
-                evidence = .actionReturned
             } catch {
                 page.endAgentInput(succeeded: false)
                 // An error after entering the action can occur after the page received input.
