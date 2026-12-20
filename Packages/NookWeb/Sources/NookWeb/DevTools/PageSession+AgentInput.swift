@@ -184,7 +184,7 @@ extension PageSession {
     /// overrides are for the person's mouse: they take the window's keyboard focus (ending
     /// whatever the person is typing), activate the tab and may wait on the person's next mouse
     /// event to drag the window. An agent's click must do none of that.
-    private static func sendToWebKit(_ event: NSEvent, _ handler: Selector, of view: WKWebView) {
+    static func sendToWebKit(_ event: NSEvent, _ handler: Selector, of view: WKWebView) {
         typealias Handler = @convention(c) (AnyObject, Selector, NSEvent) -> Void
         guard let method = class_getInstanceMethod(WKWebView.self, handler) else { return }
         unsafeBitCast(method_getImplementation(method), to: Handler.self)(view, handler, event)

@@ -1293,7 +1293,7 @@ struct AgentWorkspaceTests {
 }
 
 @MainActor
-private final class Workspace: WebViewProvider, PageSessionDelegate {
+final class Workspace: WebViewProvider, PageSessionDelegate {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     let sourceID = UUID()
     let tabs: TabsController
