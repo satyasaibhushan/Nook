@@ -24,6 +24,7 @@ public final class AgentFrameInspection: NSObject, WKScriptMessageHandler {
         let frame: WKFrameInfo
     }
 
+    static let marker = "// Nook Frame Inspection"
     private static let name = "nookAgentFrameInspection"
     private static let world = WKContentWorld.world(name: name)
     private static let limit = 32
@@ -36,8 +37,11 @@ public final class AgentFrameInspection: NSObject, WKScriptMessageHandler {
         self.webView = webView
         super.init()
         let controller = webView.configuration.userContentController
+        controller.removeScriptMessageHandler(forName: Self.name, contentWorld: Self.world)
         controller.add(self, contentWorld: Self.world, name: Self.name)
+        guard !controller.userScripts.contains(where: { $0.source.hasPrefix(Self.marker) }) else { return }
         controller.addUserScript(WKUserScript(source: """
+            \(Self.marker)
             (() => {
               if (self !== top && parent !== top) return;
               const id = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
@@ -45,6 +49,13 @@ public final class AgentFrameInspection: NSObject, WKScriptMessageHandler {
               webkit.messageHandlers.nookAgentFrameInspection.postMessage(id);
             })();
             """, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: Self.world))
+    }
+
+    func detach(from view: WKWebView) {
+        guard view === webView else { return }
+        view.configuration.userContentController.removeScriptMessageHandler(forName: Self.name, contentWorld: Self.world)
+        candidates.removeAll()
+        mainDocumentID = nil
     }
 
     public func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {

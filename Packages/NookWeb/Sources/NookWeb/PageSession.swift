@@ -261,6 +261,8 @@ public final class PageSession: NSObject, Identifiable {
         agentDialogs.append((agentDialogCount + 1, String(text.prefix(300))))
         if agentDialogs.count > 20 { agentDialogs.removeFirst() }
     }
+    @ObservationIgnored public internal(set) var frameInspection: AgentFrameInspection?
+    @ObservationIgnored var cancelAgentScroll: (() -> Void)?
     @ObservationIgnored var agentInputInProgress = false
     @ObservationIgnored var interruptedAgentInput = false
     @ObservationIgnored var personPausedInput = false

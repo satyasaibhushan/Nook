@@ -49,6 +49,7 @@ extension PageSession {
         agentFileChooser = nil
         agentAcceptsDialogs = false
         if agentInputInProgress { interruptedAgentInput = true }
+        cancelAgentScroll?()
     }
 
     public func requireAgentControl() throws {

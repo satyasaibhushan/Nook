@@ -326,10 +326,6 @@ enum DevPickerScript {
       function formForRef(r) { return byRef.get(r)?.form?.deref(); }
       // A read may follow a single replaced sibling. Input always requires a live ref.
       const readAnchors = new Map();
-      function identity(node) {
-        return JSON.stringify([node.localName, roleOf(node), nameOf(node), node.id,
-          node.getAttribute('name'), node.getAttribute('href'), node.getAttribute('type')]);
-      }
       function remember(node, r, siblings) {
         if (!node.parentNode || !nameOf(node) || sensitive(node)) return;
         let seen = siblings.get(node.parentNode);

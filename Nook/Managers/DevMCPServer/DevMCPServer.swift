@@ -283,7 +283,7 @@ final class DevMCPServer {
             guard let called else {
                 return (200, rpcError(id: id, code: -32001, message: "Tool \(name) did not answer within \(Int(Self.toolTimeout))s"))
             }
-            result = Self.pageContentTools.contains(name) && args["saveTo"] == nil ? Self.markPageContent(called) : called
+            result = Self.pageContentTools.contains(name) && !(["executeJavaScript", "evaluate"].contains(name) && args["saveTo"] != nil) ? Self.markPageContent(called) : called
         default:
             return (200, rpcError(id: id, code: -32601, message: "Method not found: \(method)"))
         }
@@ -512,16 +512,16 @@ final class DevMCPServer {
     /// `executeJavaScript` is not advertised: over this server it is only an old name for
     /// `evaluate` (see callTool), and the chat's description of it is wrong for that behaviour.
     /// The alias stays so an agent registered against the old name keeps working.
-    private static let toolList: [[String: Any]] = (BrowserTools.allTools.filter { $0.name != "executeJavaScript" } + devTools + actionTools + checkTools + [guideTool, tabContextTool, sequenceTool, riskTool]).map {
+    private static let toolList: [[String: Any]] = (BrowserTools.allTools.filter { $0.name != "executeJavaScript" } + devTools + actionTools + checkTools + extractionTools + [readPagesTool, frameTool, guideTool, tabContextTool, sequenceTool, riskTool]).map {
         ["name": $0.name, "description": $0.name == "clickElement" ? clickDescription : $0.description,
          "inputSchema": agentSchema($0)]
     }
     /// Tools that act on an element and report what followed; see DevMCPActions.
-    private static let actionNames: Set<String> = ["clickElement", "fill", "press", "uploadFile", "fillSecret"]
+    private static let actionNames: Set<String> = ["clickElement", "fill", "press", "uploadFile", "chooseOption", "fillSecret"]
 
     /// Tools that act on no single tab of the connection, so they take no `tab`.
     private static let connectionTools: Set<String> = ["handoff_status", "offer_transfer", "accept_transfer"]
-    private static let untabbedTools: Set<String> = ["getTabList", "switchTab", "pick", "selection", "pages", "clear_page_cache", "check_urls", "viewport", "action_receipt", "tab_context"]
+    private static let untabbedTools: Set<String> = ["getTabList", "switchTab", "pick", "selection", "pages", "clear_page_cache", "check_urls", "viewport", "action_receipt", "tab_context", "read_pages"]
     private static let openingTools: Set<String> = ["navigateToURL", "createTab"]
 
     /// The connection's own arguments on top of a tool's schema: `tab` on every tool that acts on
@@ -569,7 +569,7 @@ final class DevMCPServer {
     /// About the person's own page, so they act on the active window's tab, not the Agent space.
     private static let humanTools: Set<String> = ["pick", "selection"]
     /// Need no Agent page, so they neither create the Agent space nor load its tab.
-    private static let readOnlyTools: Set<String> = ["pages", "clear_page_cache", "check_urls", "getTabList", "lookup", "guide", "tab_context"]
+    private static let readOnlyTools: Set<String> = ["pages", "clear_page_cache", "check_urls", "getTabList", "lookup", "guide", "tab_context", "read_pages", "inspect_frames"]
 
     private var humanWindow: BrowserWindowState? {
         guard let registry = browserManager?.windowRegistry else { return nil }
@@ -581,7 +581,7 @@ final class DevMCPServer {
         "evaluate", "executeJavaScript", "selection", "pick", "snapshot", "console", "network", "blocker_log",
         "pages", "getTabList", "readPageContent", "getInteractiveElements", "extractStructuredData",
         "searchInPage", "summarizePage", "getSelectedText", "clickElement", "fill", "press", "uploadFile", "expect",
-        "lookup", "tab_context", "handoff_status",
+        "lookup", "tab_context", "handoff_status", "inspect_frames", "read_pages", "chooseOption", "inspect_form", "query_rows",
     ]
 
     private static func markPageContent(_ result: [String: Any]) -> [String: Any] {
@@ -704,7 +704,12 @@ final class DevMCPServer {
 
     func receiptResponse(_ fields: [String: String], report: [String: Any]? = nil) -> [String: Any] {
         var result = report ?? text("Action \(fields["actionId"] ?? ""): \(fields["outcome"] ?? "") (\(fields["evidence"] ?? "")).")
-        result["structuredContent"] = ["receipt": fields]
+        var metadata = ["receipt": fields]
+        let message = (report?["content"] as? [[String: Any]])?.first?["text"] as? String
+        if let advice = DevMCPRecovery.advice(evidence: fields["evidence"] ?? "", message: message) {
+            metadata["recovery"] = advice
+        }
+        result["structuredContent"] = metadata
         if let report, let content = report["content"] as? [[String: Any]] {
             result["content"] = content + [["type": "text", "text": json(fields)]]
         }
@@ -980,6 +985,9 @@ final class DevMCPServer {
             }
             caller?.callsInFlight += 1
             defer { caller?.callsInFlight -= 1 }
+            if name == "read_pages" {
+                return await readPages(args, caller: caller, tabs: bm.tabs)
+            }
             if name == "tab_context" {
                 return await tabContext(args, caller: caller, browser: bm)
             }
@@ -1038,6 +1046,16 @@ final class DevMCPServer {
                 let grace: Duration = opened.loadingState == .idle ? .milliseconds(500) : .zero
                 return await loadResult(opened, timeout: Self.toolTimeout - 10, startGrace: grace,
                                         expectsNavigation: true, allowInteractive: args["allowInteractive"] as? Bool == true, browserManager: bm)
+            }
+            if name == "inspect_frames" {
+                guard let caller, let id = selected, order.contains(id), let page = bm.tabs.session(for: id) else {
+                    return text("Select a loaded agent tab.", error: true)
+                }
+                let result = await runFrameInspection(session: page, inspection: page.frameInspection)
+                guard caller.id == sessionID, bm.tabs.agentCaller(owning: id) === caller else {
+                    return text("Tab ownership changed.", error: true)
+                }
+                return result
             }
             if observes {
                 let id = target ?? caller.flatMap(bm.tabs.agentCurrentTab(of:))
@@ -1163,6 +1181,13 @@ final class DevMCPServer {
                     "total": urls.count, "done": done, "finished": progress.finished, "counts": progress.counts
                 ]))
 
+            case "inspect_form", "query_rows":
+                guard let session, let caller else { return text("No active tab", error: true) }
+                let result = try await extractPage(name, args, session: session)
+                guard caller.id == sessionID, bm.tabs.agentCaller(owning: session.itemID) === caller else {
+                    return text("Tab ownership changed.", error: true)
+                }
+                return result
             case "screenshot":
                 guard let wv = webView else { return text("No active tab", error: true) }
                 let maxWidth = (args["maxWidth"] as? NSNumber)?.doubleValue ?? 1200

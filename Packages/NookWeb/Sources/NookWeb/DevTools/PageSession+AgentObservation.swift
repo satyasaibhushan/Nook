@@ -17,15 +17,18 @@ extension PageSession {
         }
         controller.removeScriptMessageHandler(forName: AgentObservationScript.handlerName, contentWorld: AgentObservationScript.world)
         controller.add(self, contentWorld: AgentObservationScript.world, name: AgentObservationScript.handlerName)
+        frameInspection = AgentFrameInspection(webView: view)
         if observationHistory == nil { observationHistory = AgentObservation() }
     }
 
     func detachAgentObservation(from view: WKWebView) {
         let controller = view.configuration.userContentController
+        frameInspection?.detach(from: view)
+        if view === primaryWebView { frameInspection = nil }
         let scripts = Array(controller.userScripts)
         guard scripts.contains(where: { $0.source.hasPrefix(AgentObservationScript.marker) }) else { return }
         controller.removeScriptMessageHandler(forName: AgentObservationScript.handlerName, contentWorld: AgentObservationScript.world)
-        controller.resetUserScripts(to: scripts.nookOwned.filter { !$0.source.hasPrefix(AgentObservationScript.marker) })
+        controller.resetUserScripts(to: scripts.nookOwned.filter { !$0.source.hasPrefix(AgentObservationScript.marker) && !$0.source.hasPrefix(AgentFrameInspection.marker) })
     }
 
     func receiveAgentObservation(_ message: WKScriptMessage) {

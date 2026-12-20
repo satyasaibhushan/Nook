@@ -9,6 +9,21 @@ extension PageSession {
         let navigation = loadingNavigationID
         let url = webView.url
         let token = UUID().uuidString
+        let scrolling = arguments["scroll"] != nil
+        var completed = false
+        if scrolling {
+            try beginAgentInput()
+            cancelAgentScroll = { [weak webView] in
+                webView?.callAsyncJavaScript("globalThis.__nookExtractions?.get(token)?.(true)",
+                    arguments: ["token": token], in: nil, in: DevPickerScript.world, completionHandler: nil)
+            }
+        }
+        defer {
+            if scrolling {
+                cancelAgentScroll = nil
+                endAgentInput(succeeded: completed)
+            }
+        }
         let result = try await withTaskCancellationHandler {
             try Task.checkCancellation()
             return try await agentScript(AgentExtractionScript.source, arguments: [
@@ -27,6 +42,8 @@ extension PageSession {
             throw AgentInputError.page("The page changed during extraction.")
         }
         guard let result else { throw AgentInputError.page("Extraction returned no result.") }
+        if scrolling { try requireAgentControl() }
+        completed = true
         return result
     }
 }
@@ -37,12 +54,7 @@ enum AgentExtractionScript {
     const pageURL = location.href;
     const controlSelector = 'input:not([type=hidden]), select, textarea, [contenteditable]:not([contenteditable=false]), [role=textbox], [role=checkbox], [role=radio], [role=combobox], [role=switch]';
     const submitSelector = 'button, input[type=submit], input[type=image]';
-    function* matches(selector, root) {
-      yield* picker.matches(selector, root);
-      if (root.shadowRoot) yield* picker.matches(selector, root.shadowRoot);
-      const frame = root.nodeType === 1 && picker.frameElement(root) && picker.frameDocument(root);
-      if (frame) yield* picker.matches(selector, frame);
-    }
+    const matches = picker.matches;
     function query(selector, root) {
       try { return matches(selector, root).next().value; }
       catch (_) { throw new Error('Invalid CSS selector.'); }
@@ -188,7 +200,7 @@ enum AgentExtractionScript {
     if (scroll && !scroller) throw new Error('Scroll container was not found.');
     const running = globalThis.__nookExtractions ??= new Map();
     if (running.size) throw new Error('An extraction is already scrolling this page.');
-    let cancelled = false;
+    let cancelled = false, handedOff = false;
     const checkPage = () => {
       if (cancelled || location.href !== pageURL ||
           (scope.nodeType === 1 && !picker.reachable(scope)) ||
@@ -199,7 +211,7 @@ enum AgentExtractionScript {
     let moved = false;
     let steps = 0;
     let reachedBottom = false;
-    if (scroller) running.set(token, () => { cancelled = true; });
+    if (scroller) running.set(token, person => { cancelled = true; handedOff ||= !!person; });
     try {
       for (;;) {
         checkPage();
@@ -237,7 +249,7 @@ enum AgentExtractionScript {
       }
     } finally {
       running.delete(token);
-      if (moved && picker.reachable(scroller)) scroller.scrollTo({top, left, behavior: 'instant'});
+      if (!handedOff && moved && picker.reachable(scroller)) scroller.scrollTo({top, left, behavior: 'instant'});
     }
     """#
 }
