@@ -13,6 +13,10 @@ import UniformTypeIdentifiers
 import NookWeb
 
 extension DevMCPServer {
+    static let withinProperty = [
+        "type": "string", "description": "Limit targeting to the descendants of a unique CSS selector or snapshot ref.",
+    ]
+
     static let actionTools: [AIToolDefinition] = [
         AIToolDefinition(
             name: "fill",
@@ -20,7 +24,7 @@ extension DevMCPServer {
             parameters: ["type": "object", "properties": [
                 "ref": ["type": "string"], "selector": ["type": "string"],
                 "value": ["type": "string"], "append": ["type": "boolean"], "submit": ["type": "boolean"],
-                "dialogs": dialogsProperty,
+                "within": withinProperty, "dialogs": dialogsProperty,
             ], "required": ["value"]]
         ),
         AIToolDefinition(
@@ -28,7 +32,7 @@ extension DevMCPServer {
             description: "Press a key at the element with ref or selector (focused first) or the focused one, including in same-origin frames and open shadow roots: Enter, Tab, Escape, Backspace, Delete, Space, ArrowUp/Down/Left/Right, Home, End, PageUp, PageDown or one character, with Shift+, Control+, Alt+ or Meta+ in front (Meta+a selects all). The page gets keydown, keypress and keyup; unless it prevents the keydown, the key does what it does in a browser (Enter submits a form or follows a link, Tab moves focus). Answers with what followed, as clickElement does.",
             parameters: ["type": "object", "properties": [
                 "key": ["type": "string"], "ref": ["type": "string"], "selector": ["type": "string"],
-                "dialogs": dialogsProperty,
+                "within": withinProperty, "dialogs": dialogsProperty,
             ], "required": ["key"]]
         ),
         AIToolDefinition(
@@ -41,8 +45,16 @@ extension DevMCPServer {
                 "frame": ["type": "string", "description": "CSS selector of an accessible same-origin iframe, including a nested iframe. Use with a file input, label or container."],
                 "click": ["type": "boolean", "description": "The element is not the input but the control that opens the file chooser: click it."],
                 "force": ["type": "boolean", "description": "With click: click from script even when the control is hidden or covered."],
-                "dialogs": dialogsProperty,
+                "within": withinProperty, "dialogs": dialogsProperty,
             ], "required": ["paths"]]
+        ),
+        AIToolDefinition(
+            name: "chooseOption",
+            description: "Click an option in an open accessible combobox or listbox. Name the widget by ref or selector and pass exact option text or optionRef. Ambiguous text returns candidate refs.",
+            parameters: ["type": "object", "properties": [
+                "ref": ["type": "string"], "selector": ["type": "string"], "within": withinProperty,
+                "option": ["type": "string"], "optionRef": ["type": "string"], "dialogs": dialogsProperty,
+            ]]
         ),
     ]
 
@@ -75,6 +87,7 @@ extension DevMCPServer {
     /// clickElement's arguments over this server, on top of the chat's selector and text.
     static let clickProperties: [String: Any] = [
         "ref": ["type": "string", "description": "The element's ref from snapshot. Preferred over selector and text."],
+        "within": withinProperty,
         "force": ["type": "boolean", "description": "Click from script even when the element is hidden or covered."],
         "dialogs": dialogsProperty,
     ]
@@ -91,6 +104,7 @@ extension DevMCPServer {
         switch name {
         case "fill": did = try await fill(session, spec: spec, args)
         case "press": did = try await press(session, spec: spec, key: args["key"] as? String ?? "")
+        case "chooseOption": did = try await chooseOption(session, spec: spec, args)
         case "uploadFile": did = try await upload(session, spec: spec, args)
         default: did = try await click(session, spec: spec, force: args["force"] as? Bool == true)
         }
@@ -111,7 +125,7 @@ extension DevMCPServer {
 
     static func targetSpec(_ args: [String: Any]) -> [String: String] {
         var spec: [String: String] = [:]
-        for key in ["ref", "selector", "text"] {
+        for key in ["ref", "selector", "text", "within"] {
             if let v = args[key] as? String, !v.isEmpty { spec[key] = v }
         }
         return spec
@@ -134,9 +148,10 @@ extension DevMCPServer {
         try check?()
         var did: String
         if field["select"] as? Bool == true {
-            let chosen = try await session.agentInputScript("return __nookAgent.selectOption(ref, value, sequenceID)",
-                                                       arguments: ["ref": ref, "value": value, "sequenceID": sequenceArgument]) as? String ?? value
-            did = "Chose \"\(chosen)\" in \(element)."
+            let retained = try await session.agentInputScript("return await __nookAgent.selectOption(ref, value, sequenceID)",
+                arguments: ["ref": ref, "value": value, "sequenceID": sequenceArgument]) as? Bool
+            guard retained == true else { throw ActionError("Could not verify the selected option.") }
+            did = "Selected the option in \(element)."
         } else {
             if sequenceID == nil, field["focused"] as? Bool == true {
                 if value.isEmpty {
@@ -145,13 +160,26 @@ extension DevMCPServer {
                     try session.agentInsertText(value)
                 }
             }
-            let typed = try await session.agentInputScript("return __nookAgent.finishFill(ref, sequenceID)", arguments: ["ref": ref, "sequenceID": sequenceArgument]) as? Bool
-            did = typed == true ? "Filled \(element)." : "Filled \(element) from script: typing did not reach it."
+            let typed = try await session.agentInputScript("return await __nookAgent.finishFill(ref, sequenceID)", arguments: ["ref": ref, "sequenceID": sequenceArgument]) as? Bool
+            guard let typed else { throw ActionError("Could not verify the field edit.") }
+            did = typed ? "Filled \(element)." : "Filled \(element) from script: typing did not reach it."
         }
         if args["submit"] as? Bool == true {
-            did += " " + (try await press(session, spec: ["ref": ref], key: "Enter"))
+            var submitTarget = ["ref": ref]
+            submitTarget["within"] = spec["within"]
+            did += " " + (try await press(session, spec: submitTarget, key: "Enter"))
         }
         return did
+    }
+
+    private func chooseOption(_ session: PageSession, spec: [String: String], _ args: [String: Any]) async throws -> String {
+        let option = args["option"] as? String ?? ""
+        let optionRef = args["optionRef"] as? String ?? ""
+        guard option.isEmpty != optionRef.isEmpty else { throw ActionError("Pass exactly one of option or optionRef.") }
+        var target = spec
+        target["choiceText"] = option
+        target["choiceRef"] = optionRef
+        return try await click(session, spec: target, force: false)
     }
 
     // MARK: Upload

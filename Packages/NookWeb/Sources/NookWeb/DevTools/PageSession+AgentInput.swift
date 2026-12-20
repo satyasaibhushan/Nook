@@ -279,40 +279,60 @@ enum AgentInputScript {
         }
         return choices.length ? ' Current buttons in the same form: ' + choices.join(', ') + '.' : '';
       }
+      function unique(matches, kind) {
+        const candidates = [...matches];
+        if (candidates.length > 1) {
+          throw new Error('Ambiguous ' + kind + '. Candidate refs: ' + candidates.slice(0, 8).map(P.ref).join(', '));
+        }
+        return candidates[0];
+      }
+      function inside(el, scope) {
+        for (let node = el; node;) {
+          if (node === scope) return true;
+          node = composedParent(node) || P.parentFrame(node.ownerDocument);
+        }
+        return false;
+      }
+      function scopeFor(spec, doc) {
+        if (!spec.within) return null;
+        return find(/^e[0-9]+-[0-9]+-[0-9]+$/.test(spec.within)
+          ? { ref: spec.within } : { selector: spec.within }, doc);
+      }
       function find(spec, doc = document) {
+        const scope = scopeFor(spec, doc);
         if (spec.ref) {
           const form = spec.clickable && P.formForRef(spec.ref);
           const el = P.resolve(spec.ref);
-          if (!el || !within(el, doc)) {
-            const choices = !el && form && formButtons(form, doc);
-            throw new Error('No element with ref ' + spec.ref + ' in this document scope.' +
-              (choices || ' Take a new snapshot.'));
+          if (!el || !within(el, doc) || (scope && !inside(el, scope))) {
+            const choices = !scope && !el && form && formButtons(form, doc);
+            throw new Error('The ref is stale or outside the requested scope.' + (choices || ' Take a new snapshot.'));
           }
           return el;
         }
         if (spec.selector) {
-          const el = P.matches(spec.selector, doc).next().value;
-          if (!el) throw new Error('Nothing matches ' + spec.selector + '. ' + P.boundaryHelp);
+          const el = unique(P.matches(spec.selector, scope || doc), 'CSS selector');
+          if (!el) throw new Error('No element matches the selector. ' + P.boundaryHelp);
           return el;
         }
         if (spec.text) {
           const query = spec.text.trim().toLowerCase();
-          let best = null, bestLength = Infinity;
-          for (const el of P.matches(spec.clickable ? CLICKABLE : '*', doc)) {
-            if (!visible(el)) continue;
-            const label = (P.nameOf(el) || el.textContent || '').trim();
-            const lower = label.toLowerCase();
-            if (lower === query) return el;
-            if (lower.includes(query) && label.length < bestLength) { best = el; bestLength = label.length; }
+          if (!query) throw new Error('Pass non-empty target text.');
+          const exact = [], partial = [];
+          for (const el of P.matches(spec.clickable ? CLICKABLE : '*', scope || doc)) {
+            if (!visible(el) || P.sensitive(el)) continue;
+            const label = P.nameOf(el).toLowerCase();
+            if (label === query) exact.push(el);
+            else if (label.includes(query)) partial.push(el);
           }
-          if (!best) throw new Error('No visible element has the text ' + JSON.stringify(spec.text) + '. ' + P.boundaryHelp);
-          return best;
+          const el = unique(exact.length ? exact : partial, 'target text');
+          if (!el) throw new Error('No visible element matches the text. ' + P.boundaryHelp);
+          return el;
         }
         throw new Error('Pass ref, selector or text');
       }
       function describe(el) {
         const role = P.roleOf(el) || el.tagName.toLowerCase();
-        const name = (P.nameOf(el) || '').trim().slice(0, 60);
+        const name = P.sensitive(el) || el.isContentEditable ? '' : P.nameOf(el).slice(0, 60);
         return role + (name ? ' "' + name + '"' : '') + ' [ref=' + P.ref(el) + ']';
       }
 
@@ -362,13 +382,18 @@ enum AgentInputScript {
       }
       // Click events do not bubble across document boundaries. Listen in the target window
       // and in its ancestors so a late overlay is reported as a miss.
-      function watchClick(el, handler) {
+      function watchClick(el, handler, ref, scope) {
         const controller = new AbortController();
         const bridge = window.webkit.messageHandlers[handler];
         const receive = e => {
           const hit = e.composedPath()[0];
           if (hit?.nodeType !== 1) return;
-          const matches = P.reachable(el) && matchesClickTarget(el, hit);
+          const intended = matchesClickTarget(el, hit);
+          const matches = P.resolve(ref) === el && (!scope || inside(el, scope)) && intended;
+          if (intended && !matches && e.isTrusted) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+          }
           if (e.isTrusted) controller.abort();
           if (matches || e.isTrusted) {
             bridge?.postMessage(matches ? { trusted: e.isTrusted } : { unexpected: describe(hit) });
@@ -380,7 +405,11 @@ enum AgentInputScript {
         setTimeout(() => controller.abort(), 2000);
       }
       function locate(spec, handler) {
-        const el = find(Object.assign({ clickable: true }, spec));
+        const el = spec.choiceText != null ? P.resolve(choiceTarget(spec, spec.choiceText, spec.choiceRef)) :
+          find(Object.assign({ clickable: true }, spec));
+        const scope = scopeFor(spec, document);
+        const control = el.closest('label')?.control;
+        if (scope && control && !inside(control, scope)) throw new Error('The label control is outside the requested scope.');
         const out = { element: describe(el), ref: P.ref(el), width: window.innerWidth };
         if (P.frameElement(el)) {
           throw new Error('Target a control inside the frame instead of its outer element. ' + P.boundaryHelp);
@@ -392,7 +421,9 @@ enum AgentInputScript {
           return out;
         }
         scrollTo(el);
-        if (!P.reachable(el)) throw new Error('The element left the page after scrolling. Take a new snapshot.');
+        if (P.resolve(out.ref) !== el || (scope && !inside(el, scope)) || (spec.choiceText != null && choiceTarget(spec, '', out.ref) !== out.ref)) {
+          throw new Error('The target changed after scrolling. Take a new snapshot.');
+        }
         const r = el.getBoundingClientRect();
         let x = r.left + r.width / 2, y = r.top + r.height / 2;
         let doc = el.ownerDocument, expected = el;
@@ -427,7 +458,7 @@ enum AgentInputScript {
         }
         out.x = x;
         out.y = y;
-        watchClick(el, handler);
+        watchClick(el, handler, out.ref, scope);
         return out;
       }
       function scriptClick(ref) {
@@ -461,22 +492,30 @@ enum AgentInputScript {
       }
       let fill = null;
       function focusField(spec, append, value = '', sequenceID = null) {
+        fill?.observed.controller.abort();
         fill = null;
         const el = find(spec);
-        if (sequenceID) {
-          window.__nookSequence.requireLocal(el, 'fill', sequenceID);
-          if (!visible(el)) throw new Error('Sequence field is hidden.');
-          const info = { element: describe(el), ref: P.ref(el), select: el.tagName === 'SELECT' };
-          if (!info.select) fill = { el, expected: value };
-          return info;
+        if (sequenceID) window.__nookSequence.requireLocal(el, 'fill', sequenceID);
+        if (!visible(el)) throw new Error('The field is hidden.');
+        const ref = P.ref(el);
+        if (!sequenceID) scrollTo(el);
+        if (P.resolve(ref) !== el) throw new Error('The field changed. Take a new snapshot.');
+        if (!editable(el) && !el.matches('select')) throw new Error('The target is not a text field or select.');
+        if (el.matches(':disabled, [aria-disabled="true"]') || el.readOnly) throw new Error('The field is disabled or read-only.');
+        const info = { element: describe(el), ref, select: el.tagName === 'SELECT' };
+        if (info.select) return info;
+        if (!sequenceID) el.focus();
+        if (P.resolve(ref) !== el) throw new Error('The field changed on focus.');
+        const before = valueOf(el);
+        const observed = { attempted: false, controller: new AbortController() };
+        const pending = { el, before, expected: (append ? before : '') + value, observed };
+        fill = pending;
+        if (!sequenceID) {
+          for (const type of ['beforeinput', 'input']) {
+            el.addEventListener(type, () => { observed.attempted = true; }, { once: true, signal: observed.controller.signal });
+          }
         }
-        scrollTo(el);
-        if (!P.reachable(el)) throw new Error('The field left the page. Take a new snapshot.');
-        const field = el.matches('input, textarea, select') || el.isContentEditable;
-        if (!field) throw new Error(describe(el) + ' is not a text field');
-        if (el.matches(':disabled') || el.readOnly) throw new Error(describe(el) + ' is ' + (el.readOnly ? 'read-only' : 'disabled'));
-        el.focus();
-        if (el.tagName === 'SELECT') return { element: describe(el), ref: P.ref(el), select: true };
+        if (sequenceID) return info;
         if (el.isContentEditable) {
           selectContents(el, append);
         } else if (append) {
@@ -484,20 +523,38 @@ enum AgentInputScript {
         } else {
           el.select?.();
         }
-        fill = { el, expected: (append ? valueOf(el) : '') + value };
         return { element: describe(el), ref: P.ref(el), focused: isFocused(el) };
       }
       function valueOf(el) { return el.isContentEditable ? el.innerText : el.value; }
-      function finishFill(ref, sequenceID = null) {
+      const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+      function retains(el, actual, expected) {
+        if (actual === expected) return true;
+        if (P.sensitive(el)) return false;
+        const type = el.getAttribute('type');
+        if (type === 'number' && actual.trim() && expected.trim()) {
+          return Number.isFinite(Number(expected)) && Number(actual) === Number(expected);
+        }
+        if (type === 'tel') {
+          const digits = value => value.replace(/[ ().-]/g, '');
+          return /^[+0-9]+$/.test(digits(expected)) && digits(actual) === digits(expected);
+        }
+        return false;
+      }
+      async function finishFill(ref, sequenceID = null) {
         const pending = fill;
         fill = null;
+        await settle();
+        pending?.observed.controller.abort();
         const el = P.resolve(ref);
-        if (!el || el !== pending?.el) throw new Error('The field left the page. Take a new snapshot.');
+        if (!el || el !== pending?.el) throw new Error('The field changed before verification.');
         if (sequenceID) window.__nookSequence.requireLocal(el, 'fill', sequenceID);
-        if (valueOf(el) === pending.expected) return true;
+        const actual = valueOf(el);
+        if (retains(el, actual, pending.expected)) return true;
+        if (pending.observed.attempted || actual !== pending.before) throw new Error('The field did not retain the requested edit.');
+        if (el.matches(':disabled, [aria-disabled="true"]') || el.readOnly) throw new Error('The field became disabled or read-only.');
         const doc = el.ownerDocument;
-        if (!sequenceID) el.focus();
         if (el.isContentEditable) {
+          if (!isFocused(el)) throw new Error('The editable field lost focus.');
           selectContents(el, false);
           doc.execCommand(pending.expected ? 'insertText' : 'delete', false, pending.expected);
         } else {
@@ -505,24 +562,56 @@ enum AgentInputScript {
           const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
           Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, pending.expected);
           el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+          if (P.resolve(ref) !== el) throw new Error('The field changed during input.');
           el.dispatchEvent(new Event('change', { bubbles: true }));
         }
-        if (sequenceID && valueOf(el) !== pending.expected) throw new Error('The field did not retain the sequence value.');
+        await settle();
+        if (P.resolve(ref) !== el || !retains(el, valueOf(el), pending.expected)) {
+          throw new Error('The field did not retain the requested edit.');
+        }
         return false;
       }
-      function selectOption(ref, value, sequenceID = null) {
+      async function selectOption(ref, value, sequenceID = null) {
         const el = P.resolve(ref);
         if (sequenceID && el) window.__nookSequence.requireLocal(el, 'fill', sequenceID);
-        if (!el?.matches('select')) throw new Error('The select left the page. Take a new snapshot.');
+        if (!el?.matches('select')) throw new Error('The select changed. Take a new snapshot.');
+        const option = unique([...el.options].filter(o => o.value === value || o.label.trim() === value || o.text.trim() === value), 'select option');
+        if (!option) throw new Error('No matching option.');
+        if (option.matches(':disabled, [aria-disabled="true"]') || el.matches(':disabled, [aria-disabled="true"]')) {
+          throw new Error('The select or option is disabled.');
+        }
+        const optionRef = P.ref(option);
         const { Event } = el.ownerDocument.defaultView;
-        const option = [...el.options].find(o => o.value === value || o.label.trim() === value || o.text.trim() === value);
-        if (!option) throw new Error('No option ' + JSON.stringify(value) + '. Options: ' + [...el.options].map(o => o.text.trim()).join(', '));
-        if (sequenceID && option.matches(':disabled')) throw new Error('The option is disabled.');
-        el.value = option.value;
+        el.selectedIndex = option.index;
         el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+        if (P.resolve(ref) !== el) throw new Error('The select changed during input.');
         el.dispatchEvent(new Event('change', { bubbles: true }));
-        if (sequenceID && el.value !== option.value) throw new Error('The select did not retain the sequence value.');
-        return option.text.trim();
+        await settle();
+        if (P.resolve(ref) !== el || P.resolve(optionRef) !== option || el.selectedOptions[0] !== option || el.selectedOptions.length !== 1) {
+          throw new Error('The select did not retain the requested option.');
+        }
+        return true;
+      }
+
+      function choiceTarget(spec, text, optionRef) {
+        const widget = find(spec);
+        if (!widget.matches('[role="combobox"], [role="listbox"]') || !visible(widget) ||
+            widget.matches(':disabled, [aria-disabled="true"], [aria-expanded="false"]')) {
+          throw new Error('Target an enabled, open combobox or visible listbox.');
+        }
+        const root = widget.getRootNode();
+        const ids = [widget.getAttribute('aria-controls'), widget.getAttribute('aria-owns')]
+          .filter(Boolean).join(' ').trim().split(/\\s+/).filter(Boolean);
+        const lists = widget.matches('[role="listbox"]') ? [widget] :
+          [...new Set([...ids.map(id => root.getElementById(id)), ...P.matches('[role="listbox"]', widget)])]
+            .filter(el => el?.matches('[role="listbox"]') && visible(el));
+        const options = [...new Set(lists.flatMap(list => [...P.matches('[role="option"]', list)]))]
+          .filter(el => visible(el) && !el.closest('[aria-hidden="true"], [inert]'));
+        const candidate = optionRef ? P.resolve(optionRef) :
+          unique(options.filter(el => P.nameOf(el) === text.trim()), 'listbox option');
+        if (!candidate || !options.includes(candidate)) throw new Error('No matching option in the target listbox.');
+        if (candidate.closest(':disabled, [aria-disabled="true"]')) throw new Error('The listbox option is disabled.');
+        return P.ref(candidate);
       }
 
       // uploadFile: the file input `spec` names, itself or through its label, watched for the
@@ -532,7 +621,7 @@ enum AgentInputScript {
       let upload = null;
       function fileInput(spec, frameSelector) {
         upload = null;
-        const frame = frameSelector ? P.matches(frameSelector).next().value : null;
+        const frame = frameSelector ? unique(P.matches(frameSelector), 'frame selector') : null;
         if (frameSelector && (!frame || !P.frameElement(frame))) throw new Error('No iframe matches ' + frameSelector + '. ' + P.boundaryHelp);
         const doc = frame ? P.frameDocument(frame) : document;
         if (!doc) throw new Error('The iframe is not accessible from this page. Pick a same-origin iframe or use handoff.');
@@ -553,6 +642,8 @@ enum AgentInputScript {
         const first = isFile(el) || isFile(labelled) ? null : inside.next().value;
         const input = isFile(el) ? el : isFile(labelled) ? labelled : first && inside.next().done ? first : null;
         if (!input) return { element: describe(el) };
+        const scope = scopeFor(spec, doc);
+        if (scope && !inside(input, scope)) throw new Error('The file input is outside the requested scope.');
         if (input.matches(':disabled')) throw new Error(describe(input) + ' is disabled.');
         const watch = upload = { input, changed: false, files: [], before: JSON.stringify(listed(input)) };
         input.addEventListener('change', () => { watch.changed = true; watch.files = listed(input); }, { capture: true, once: true });
@@ -624,7 +715,8 @@ enum AgentInputScript {
           (el.tagName === 'INPUT' && !['checkbox', 'radio', 'submit', 'button', 'reset', 'file', 'image', 'range', 'color'].includes(el.type)));
       }
       function keyDown(spec, key, mods) {
-        const named = spec.ref || spec.selector ? find(spec) : null;
+        const named = spec.ref || spec.selector || spec.text ? find(spec) : null;
+        const ref = named && P.ref(named);
         if (named) {
           if (P.frameElement(named)) throw new Error('Target a control inside the frame. ' + P.boundaryHelp);
           scrollTo(named);
@@ -632,10 +724,16 @@ enum AgentInputScript {
           named.focus();
         }
         const target = named || activeTarget();
+        const scope = scopeFor(spec, document);
+        if ((named && (P.resolve(ref) !== named || !isFocused(named))) || (scope && !inside(target, scope))) {
+          throw new Error('The key target changed, could not be focused, or is outside the requested scope.');
+        }
+        if (target.matches(':disabled, [aria-disabled="true"]')) throw new Error('The key target is disabled.');
         const view = target.ownerDocument.defaultView;
         const proceed = keyEvent('keydown', target, key, mods);
         const printable = key.length === 1 && !mods.meta && !mods.control;
         if (proceed && (printable || key === 'Enter')) keyEvent('keypress', target, printable ? key : '\\r', mods);
+        if (named && P.resolve(ref) !== named) throw new Error('The key target changed during dispatch.');
         const out = { target: describe(target), prevented: !proceed };
         if (!proceed) return out;
         const tag = target.tagName;
@@ -704,7 +802,7 @@ enum AgentInputScript {
         };
       }
 
-      window.__nookAgent = { find, describe, locate, scriptClick, focusField, finishFill, selectOption,
+      window.__nookAgent = { find, describe, locate, scriptClick, focusField, finishFill, selectOption, choiceTarget,
         fileInput, clickFileInput, attachedFiles, setFiles, keyDown, keyUp, probe };
     })();
     """

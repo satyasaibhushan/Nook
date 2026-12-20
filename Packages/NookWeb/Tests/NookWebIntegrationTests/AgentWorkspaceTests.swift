@@ -778,7 +778,7 @@ struct AgentWorkspaceTests {
         #expect(field["focused"] as? Bool == true)
         #expect(field["before"] == nil)
         try page.agentInsertText("-new")
-        _ = try await page.agentScript("return __nookAgent.finishFill(ref)", arguments: ["ref": secretRef])
+        _ = try await page.agentScript("return await __nookAgent.finishFill(ref)", arguments: ["ref": secretRef])
         #expect(try await view.evaluateJavaScript("""
             window.innerFixtureFrame.contentDocument.querySelector('#component').shadowRoot.querySelector('#secret').value === 'old-secret-new'
             """) as? Bool == true)
@@ -1114,6 +1114,85 @@ struct AgentWorkspaceTests {
         #expect(try await view.evaluateJavaScript("document.querySelector('#first').value") as? String == "typed")
     }
 
+    @Test func inputRejectsRenamedTargetsAndAmbiguousOptions() async throws {
+        let fixture = Workspace()
+        defer { fixture.cleanUp() }
+        let (page, view, window) = try await clickPage(in: fixture)
+        defer { window.contentView = nil }
+        _ = try await view.evaluateJavaScript("""
+            document.body.innerHTML =
+              '<section id="scope"><button>Next</button></section><button>Next</button>' +
+              '<div role="listbox" id="cities"><div role="option">Paris</div><div role="option">Paris</div></div>';
+            """)
+        let ref = try #require(await page.agentScript("""
+            return __nookDevPicker.ref(__nookAgent.find({selector: 'button', within: '#scope'}));
+            """) as? String)
+        _ = try await view.evaluateJavaScript("document.querySelector('button').textContent = 'Submit'")
+        await #expect(throws: AgentInputError.self) {
+            _ = try await page.agentScript("__nookAgent.find({ref})", arguments: ["ref": ref])
+        }
+        await #expect(throws: AgentInputError.self) {
+            _ = try await page.agentScript("__nookAgent.find({selector: 'button'})")
+        }
+        await #expect(throws: AgentInputError.self) {
+            _ = try await page.agentScript("__nookAgent.choiceTarget({selector: '#cities'}, 'Paris', '')")
+        }
+        let selected = try await page.agentScript("""
+            const ref = __nookDevPicker.ref(document.querySelector('[role=option]:last-child'));
+            return __nookAgent.choiceTarget({selector: '#cities'}, '', ref) === ref;
+            """)
+        #expect(selected as? Bool == true)
+    }
+
+    @Test func inputRejectsSelectReversionOutsideASequence() async throws {
+        let fixture = Workspace()
+        defer { fixture.cleanUp() }
+        let (page, view, window) = try await clickPage(in: fixture)
+        defer { window.contentView = nil }
+        _ = try await view.evaluateJavaScript("""
+            document.body.innerHTML = '<select><option>A</option><option>B</option></select>';
+            document.querySelector('select').onchange = event => {
+              const select = event.target;
+              queueMicrotask(() => { select.selectedIndex = 0; });
+            };
+            void 0;
+            """)
+        await #expect(throws: AgentInputError.self) {
+            _ = try await page.agentScript("""
+                const field = __nookAgent.focusField({selector: 'select'}, false);
+                return await __nookAgent.selectOption(field.ref, 'B');
+                """)
+        }
+    }
+
+    @Test func inputVerifiesFormattedTextAndRejectsSilentReversion() async throws {
+        let fixture = Workspace()
+        defer { fixture.cleanUp() }
+        let (page, view, window) = try await clickPage(in: fixture)
+        defer { window.contentView = nil }
+        _ = try await view.evaluateJavaScript("""
+            document.body.innerHTML = '<input type="tel" id="phone"><input type="password" id="secret">';
+            document.querySelector('#phone').oninput = event => { event.target.value = '123-456'; };
+            document.querySelector('#secret').oninput = event => { event.target.value = ''; };
+            void 0;
+            """)
+        let result = try await page.agentScript("""
+            const field = __nookAgent.focusField({selector: '#phone'}, false, '123456');
+            return await __nookAgent.finishFill(field.ref);
+            """)
+        #expect(result as? Bool == false)
+        #expect(try await view.evaluateJavaScript("document.querySelector('#phone').value") as? String == "123-456")
+        let error = await #expect(throws: AgentInputError.self) {
+            _ = try await page.agentScript("""
+                const field = __nookAgent.focusField({selector: '#secret'}, false, 'private-test-value');
+                return await __nookAgent.finishFill(field.ref);
+                """)
+        }
+        let message = try #require(error?.localizedDescription)
+        #expect(message.contains("did not retain"))
+        #expect(!message.contains("private-test-value"))
+    }
+
     @Test func clickFocusesAMenuSelectWithoutOpeningItsMenu() async throws {
         let fixture = Workspace()
         defer { fixture.cleanUp() }
@@ -1137,7 +1216,7 @@ struct AgentWorkspaceTests {
         let field = try #require(await page.agentScript("return __nookAgent.focusField({ selector: '#menu' }, false)") as? [String: Any])
         let ref = try #require(field["ref"] as? String)
         #expect(field["select"] as? Bool == true)
-        #expect(try await page.agentScript("return __nookAgent.selectOption(ref, 'Yes')", arguments: ["ref": ref]) as? String == "Yes")
+        #expect(try await page.agentScript("return await __nookAgent.selectOption(ref, 'Yes')", arguments: ["ref": ref]) as? Bool == true)
         #expect(try await view.evaluateJavaScript("document.querySelector('#menu').value") as? String == "y")
 
         // A list box shows no menu, so it takes the click.

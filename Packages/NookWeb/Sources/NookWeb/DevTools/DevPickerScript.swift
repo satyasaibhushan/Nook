@@ -285,6 +285,8 @@ enum DevPickerScript {
       }
       function* roots(root) {
         yield root;
+        if (root.shadowRoot) yield* roots(root.shadowRoot);
+        if (root.nodeType === 1 && frameElement(root) && frameDocument(root)) yield* roots(frameDocument(root));
         for (const el of root.querySelectorAll('*')) {
           if (el.shadowRoot) yield* roots(el.shadowRoot);
           const doc = frameElement(el) && frameDocument(el);
@@ -298,20 +300,28 @@ enum DevPickerScript {
       const refOf = new WeakMap(), byRef = new Map();
       const documentID = crypto.getRandomValues(new Uint32Array(2)).join('-');
       let lastRef = 0;
+      function identity(el) {
+        const dynamic = el.isContentEditable || el.matches('select, textarea, [role="combobox"], [role="listbox"]');
+        return JSON.stringify([el.localName, roleOf(el), el.id, el.getAttribute('type'),
+          el.getAttribute('href'), el.getAttribute('name'), el.getAttribute('aria-label'),
+          el.matches('option') ? el.value : null,
+          el.getAttribute('aria-labelledby'), dynamic ? null : nameOf(el)]);
+      }
       function ref(el) {
         let r = refOf.get(el);
-        if (!r) {
+        const signature = identity(el);
+        if (!r || byRef.get(r)?.signature !== signature) {
           r = 'e' + (++lastRef) + '-' + documentID;
           refOf.set(el, r);
           const form = el.localName === 'button' && el.form;
-          byRef.set(r, { element: new WeakRef(el), form: form ? new WeakRef(form) : null });
+          byRef.set(r, { signature, element: new WeakRef(el), form: form ? new WeakRef(form) : null });
         }
         return r;
       }
       function resolve(r) {
         const el = byRef.get(r)?.element.deref();
         if (!el) byRef.delete(r);
-        return el && reachable(el) ? el : null;
+        return el && reachable(el) && byRef.get(r).signature === identity(el) ? el : null;
       }
       function formForRef(r) { return byRef.get(r)?.form?.deref(); }
       // A read may follow a single replaced sibling. Input always requires a live ref.
