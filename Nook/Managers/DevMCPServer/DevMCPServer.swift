@@ -43,7 +43,7 @@ final class DevMCPServer {
     private weak var browserManager: BrowserManager?
     private var listener: NWListener?
     /// Last snapshot per page and selector, so the next call can answer with a diff.
-    var snapshots: [String: String] = [:]
+    var snapshots: [String: AgentOutline] = [:]
     private var token = ""
     let receipts = DevMCPReceipts(file: TabsController.defaultDirectory.appendingPathComponent("dev-mcp-receipts.sqlite"))
     var sequenceTabs: Set<UUID> = []
@@ -369,9 +369,9 @@ final class DevMCPServer {
         ),
         AIToolDefinition(
             name: "snapshot",
-            description: "Accessibility outline of the selected tab under a CSS selector (the body when omitted): one line per role with its name, state and ref, generic wrappers flattened and hidden content left out. Includes nested same-origin frames and open shadow roots. Pass a ref to clickElement, fill, press, expect or uploadFile. It names the same element while it stays in the page. Use handoff for controls inside inaccessible frames or closed shadow roots. A repeat call for the same page and selector returns only the lines that changed; pass full: true for the whole outline. maxNodes defaults to 300, maxDepth to 12.",
+            description: "Accessibility outline of the selected tab under a CSS selector (the body when omitted): one line per role with its name, state and ref, generic wrappers flattened and hidden content left out. Includes nested same-origin frames and open shadow roots. Pass a ref to clickElement, fill, press, expect or uploadFile. It names the same element while it stays in the page. Use handoff for controls inside inaccessible frames or closed shadow roots. Use ref instead of selector to read one element. A unique replacement in the same parent can be read under a fresh ref. Repeated snapshots report control state changes and changed lines; pass full: true for the whole outline. maxNodes defaults to 300, maxDepth to 12.",
             parameters: ["type": "object", "properties": [
-                "selector": ["type": "string"], "full": ["type": "boolean"],
+                "selector": ["type": "string"], "ref": ["type": "string"], "full": ["type": "boolean"],
                 "maxNodes": ["type": "integer"], "maxDepth": ["type": "integer"],
             ]]
         ),
@@ -1208,15 +1208,24 @@ final class DevMCPServer {
                 let selector = args["selector"] as? String ?? ""
                 let maxNodes = (args["maxNodes"] as? NSNumber).flatMap(Self.wholeNumber).map { min(max($0, 1), 2_000) } ?? 300
                 let maxDepth = (args["maxDepth"] as? NSNumber).flatMap(Self.wholeNumber).map { min(max($0, 1), 40) } ?? 12
-                guard let outline = try await session.devSnapshot(selector, maxDepth: maxDepth, maxNodes: maxNodes) else {
+                let ref = args["ref"] as? String ?? ""
+                guard args["ref"] == nil || (!ref.isEmpty && selector.isEmpty) else {
+                    return text("Supply one nonempty ref or a selector.", error: true)
+                }
+                guard let outline = try await session.agentOutline(selector, ref: ref, maxDepth: maxDepth, maxNodes: maxNodes) else {
+                    if !ref.isEmpty { return text("Reference stale or ambiguous. Request a fresh snapshot.", error: true) }
                     return text(session.devCapture == nil ? "Developer Mode is off." : "Nothing matches \(selector). If it is inside an inaccessible frame or a closed shadow root, use handoff.", error: true)
                 }
                 let key = "\(session.itemID)|\(session.url.absoluteString)|\(selector)"
-                defer { snapshots[key] = outline }
-                if args["full"] as? Bool != true, let previous = snapshots[key] {
-                    return text(DevHandoff.snapshotDiff(old: previous, new: outline))
+                let scope = ref.isEmpty ? key : key + "|ref=" + ref
+                defer {
+                    if snapshots.count >= 64, snapshots[scope] == nil, let evicted = snapshots.keys.first { snapshots.removeValue(forKey: evicted) }
+                    snapshots[scope] = outline
                 }
-                return text(outline)
+                if args["full"] as? Bool != true, let previous = snapshots[scope] {
+                    return text(outline.changes(since: previous))
+                }
+                return text(outline.text)
 
             case "perf":
                 guard let session, let capture = session.devCapture else {

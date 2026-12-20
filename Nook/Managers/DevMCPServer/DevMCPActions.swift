@@ -453,10 +453,10 @@ extension DevMCPServer {
         let key = "\(session.itemID)|\(url)|"
         if !navigated, url == start.url, let previous = snapshots[key],
            let outline = await withTimeout(1, operation: {
-               try? await session.devSnapshot("", maxDepth: 12, maxNodes: 300)
+               try? await session.agentOutline("", maxDepth: 12, maxNodes: 300)
            }) ?? nil {
             snapshots[key] = outline
-            let diff = DevHandoff.snapshotDiff(old: previous, new: outline).split(separator: "\n")
+            let diff = outline.changes(since: previous).split(separator: "\n")
             if diff.count > 1 {
                 lines += diff.prefix(41).map(String.init)
                 if diff.count > 41 { lines.append("…\(diff.count - 41) more changed lines; call snapshot for the rest") }

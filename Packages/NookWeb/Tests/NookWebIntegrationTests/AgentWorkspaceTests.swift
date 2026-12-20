@@ -47,6 +47,36 @@ struct AgentWorkspaceTests {
         #expect(log.actionStatuses(after: cursor) == ["POST 422"])
     }
 
+    @Test func snapshotReportsStateAndFollowsOnlyUniqueReadReplacements() async throws {
+        let fixture = Workspace()
+        defer { fixture.cleanUp() }
+        let (page, view, window) = try await clickPage(in: fixture)
+        defer { window.contentView = nil }
+        _ = try await view.evaluateJavaScript("""
+            document.body.innerHTML = '<button>Apply</button><input type=checkbox><input type=password value=private-test>';
+            """)
+        func outline(_ ref: String = "") async throws -> AgentOutline? {
+            let raw = try await page.agentScript("return __nookDevPicker.snapshot('', 12, 300, true, readRef)",
+                                                 arguments: ["readRef": ref])
+            return AgentOutline(raw)
+        }
+        let before = try #require(await outline())
+        let ref = try #require(before.controls.first(where: { $0.value["name"] == "Apply" })?.key)
+        #expect(!before.text.contains("private-test"))
+        #expect(!String(describing: before.controls).contains("private-test"))
+        _ = try await view.evaluateJavaScript("document.querySelector('input').checked=true")
+        let after = try #require(await outline())
+        #expect(after.changes(since: before).contains("checked=true"))
+        _ = try await view.evaluateJavaScript("document.querySelector('button').outerHTML='<button>Apply</button>'")
+        let replacement = try #require(await outline(ref))
+        #expect(replacement.text.contains("Replacement found"))
+        #expect(!replacement.text.contains(ref))
+        let stillBound = try await page.agentScript("return !!__nookDevPicker.resolve(old)", arguments: ["old": ref])
+        #expect(stillBound as? Bool == false)
+        _ = try await view.evaluateJavaScript("document.body.insertAdjacentHTML('beforeend','<button>Apply</button>')")
+        #expect(try await outline(ref) == nil)
+    }
+
     @Test func agentAudioStartsMutedBeforeLoadingAndUnmuteIsPerTab() async throws {
         let fixture = Workspace()
         defer { fixture.cleanUp() }

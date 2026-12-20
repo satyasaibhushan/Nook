@@ -314,8 +314,43 @@ enum DevPickerScript {
         return el && reachable(el) ? el : null;
       }
       function formForRef(r) { return byRef.get(r)?.form?.deref(); }
-      function snapshot(selector, maxDepth, maxNodes) {
-        const root = selector ? matches(selector).next().value : document.body;
+      // A read may follow a single replaced sibling. Input always requires a live ref.
+      const readAnchors = new Map();
+      function identity(node) {
+        return JSON.stringify([node.localName, roleOf(node), nameOf(node), node.id,
+          node.getAttribute('name'), node.getAttribute('href'), node.getAttribute('type')]);
+      }
+      function remember(node, r, siblings) {
+        if (!node.parentNode || !nameOf(node) || sensitive(node)) return;
+        let seen = siblings.get(node.parentNode);
+        if (!seen) siblings.set(node.parentNode, seen = new Map());
+        const key = identity(node);
+        readAnchors.delete(r);
+        if (seen.has(key)) {
+          readAnchors.delete(seen.get(key));
+          return;
+        }
+        seen.set(key, r);
+        readAnchors.set(r, { parent: new WeakRef(node.parentNode), key });
+        if (readAnchors.size > 2000) readAnchors.delete(readAnchors.keys().next().value);
+      }
+      function readTarget(r) {
+        const existing = resolve(r), anchor = readAnchors.get(r);
+        if (existing) return !anchor || identity(existing) === anchor.key ? existing : null;
+        const parent = anchor?.parent.deref();
+        if (!parent || !parent.isConnected || parent.children.length > 500) return null;
+        let found = null;
+        for (const node of parent.children) {
+          if (!sensitive(node) && identity(node) === anchor.key) {
+            if (found) return null;
+            found = node;
+          }
+        }
+        return found && reachable(found) ? found : null;
+      }
+      function snapshot(selector, maxDepth, maxNodes, structured = false, readRef = '') {
+        const controls = {}, siblings = new WeakMap();
+        const root = readRef ? readTarget(readRef) : selector ? matches(selector).next().value : document.body;
         if (!root) return null;
         const lines = [];
         let omitted = 0;
@@ -364,6 +399,20 @@ enum DevPickerScript {
           const role = roleOf(node);
           if (!role) { children(node, depth); return; }
           const name = LEAF.has(role) || node.hasAttribute('aria-label') ? nameOf(node).slice(0, 80) : '';
+          if (structured) {
+            const id = ref(node);
+            if (LEAF.has(role) || name) remember(node, id, siblings);
+            const state = { name };
+            if (node.matches(':disabled,[aria-disabled=true]')) state.disabled = 'true';
+            if (node.matches(':focus')) state.focused = 'true';
+            if (node.matches('input[type=checkbox],input[type=radio]')) state.checked = String(node.checked);
+            for (const key of ['checked','expanded','selected','invalid','pressed']) {
+              const flag = node.getAttribute('aria-' + key);
+              if (['true', 'false', 'mixed'].includes(flag)) state[key] = flag;
+            }
+            if (node.matches('input,textarea,select') && !sensitive(node)) state.value = node.value.slice(0,60);
+            controls[id] = state;
+          }
           if (!emit(depth, role + (name ? ' "' + name + '"' : '') + states(node, role) + ' [ref=' + ref(node) + ']')) return;
           if (!LEAF.has(role) || node.shadowRoot) children(node, depth + 1);
         }
@@ -380,7 +429,10 @@ enum DevPickerScript {
         walk(root, 0);
         // Children of a cut node are never visited, so a count here would undercount.
         if (omitted) lines.push('- … cut at maxNodes or maxDepth; raise them or pick a narrower selector');
-        return lines.join('\\n');
+        const text = lines.join('\\n');
+        if (!structured) return text;
+        const recovered = readRef && ref(root) !== readRef;
+        return { text: recovered ? 'Replacement found for reading only. Use the new ref for actions.\\n' + text : text, controls };
       }
       window.__nookDevPicker = { start, stop, flash, snapshot, ref, resolve, formForRef, reachable, matches, frameElement, frameDocument, parentFrame, composedChildren, boundaryHelp, roleOf, nameOf, sensitive };
     })();

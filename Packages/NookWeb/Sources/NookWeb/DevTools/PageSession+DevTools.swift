@@ -69,6 +69,15 @@ extension PageSession {
         return result as? String
     }
 
+    public func agentOutline(_ selector: String, ref: String = "", maxDepth: Int, maxNodes: Int) async throws -> AgentOutline? {
+        guard developerModeOn, let webView = primaryWebView else { return nil }
+        let result = try await webView.callAsyncJavaScript(
+            DevPickerScript.source + "\nreturn window.__nookDevPicker.snapshot(selector, maxDepth, maxNodes, true, readRef);",
+            arguments: ["selector": selector, "readRef": ref, "maxDepth": maxDepth, "maxNodes": maxNodes],
+            in: nil, contentWorld: DevPickerScript.world)
+        return AgentOutline(result)
+    }
+
     /// The picker posts from its isolated world, main frame only; the page cannot reach this.
     func receiveDevPick(_ message: WKScriptMessage) {
         guard message.frameInfo.isMainFrame, var element = DevPickedElement(message: message.body),
