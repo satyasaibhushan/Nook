@@ -35,6 +35,7 @@ struct AgentExtractionTests {
         #expect(fields.first?["label"] as? String == "Email")
         #expect(fields.first?["missing"] as? Bool == true)
         #expect(fields.first?["ref"] is String)
+        #expect(fields.first?["errors"] as? [String] == ["valueMissing"])
         #expect(form["ready"] as? Bool == false)
         #expect(!String(describing: result).contains("private"))
     }

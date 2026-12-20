@@ -315,6 +315,20 @@ enum AgentInputScript {
           if (!el) throw new Error('No element matches the selector. ' + P.boundaryHelp);
           return el;
         }
+        if (spec.label) {
+          const query = spec.label.trim().toLowerCase();
+          const exact = [], partial = [];
+          for (const field of P.matches('input,textarea,select', scope || doc)) {
+            if (!visible(field) || !(editable(field) || field.matches('select'))) continue;
+            const names = [P.nameOf(field), field.placeholder, field.name].filter(Boolean)
+              .map(s => s.trim().toLowerCase());
+            if (names.includes(query)) exact.push(field);
+            else if (names.some(s => s.includes(query))) partial.push(field);
+          }
+          const el = unique(exact.length ? exact : partial, 'field label');
+          if (!el) throw new Error('No visible field matches the label.');
+          return el;
+        }
         if (spec.text) {
           const query = spec.text.trim().toLowerCase();
           if (!query) throw new Error('Pass non-empty target text.');

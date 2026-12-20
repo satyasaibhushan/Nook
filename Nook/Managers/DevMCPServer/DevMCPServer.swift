@@ -517,7 +517,7 @@ final class DevMCPServer {
          "inputSchema": agentSchema($0)]
     }
     /// Tools that act on an element and report what followed; see DevMCPActions.
-    private static let actionNames: Set<String> = ["clickElement", "fill", "press", "uploadFile", "chooseOption", "fillSecret"]
+    private static let actionNames: Set<String> = ["clickElement", "fill", "fillField", "press", "uploadFile", "chooseOption", "fillSecret"]
 
     /// Tools that act on no single tab of the connection, so they take no `tab`.
     private static let connectionTools: Set<String> = ["handoff_status", "offer_transfer", "accept_transfer"]
@@ -534,6 +534,7 @@ final class DevMCPServer {
             properties["allowInteractive"] = ["type": "boolean", "description": "Return as soon as the committed document is interactive and rendering. Use expect to verify the specific content you need. Default waits for load."]
         }
         if tool.name == "clickElement" { properties.merge(clickProperties) { $1 } }
+        if tool.name == "fillField" { properties["within"] = withinProperty }
         if tool.name == "expect" {
             properties["actionId"] = ["type": "string", "description": "Verify this pending action UUID on its original tab. Choose a condition that establishes the intended result. An unmet condition leaves it pending."]
         }
@@ -580,7 +581,7 @@ final class DevMCPServer {
     private static let pageContentTools: Set<String> = [
         "evaluate", "executeJavaScript", "selection", "pick", "snapshot", "console", "network", "blocker_log",
         "pages", "getTabList", "readPageContent", "getInteractiveElements", "extractStructuredData",
-        "searchInPage", "summarizePage", "getSelectedText", "clickElement", "fill", "press", "uploadFile", "expect",
+        "searchInPage", "summarizePage", "getSelectedText", "clickElement", "fill", "fillField", "press", "uploadFile", "expect",
         "lookup", "tab_context", "handoff_status", "inspect_frames", "read_pages", "chooseOption", "inspect_form", "query_rows",
     ]
 

@@ -102,6 +102,15 @@ extension DevMCPServer {
         let spec = Self.targetSpec(args)
         let did: String
         switch name {
+        case "fillField":
+            guard !session.guardsCommits, let label = args["label"] as? String,
+                  !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let value = args["text"] as? String else {
+                throw ActionError("Pass a field label and text on an unguarded tab.")
+            }
+            var field = ["label": label]
+            field["within"] = spec["within"]
+            did = try await fill(session, spec: field, ["value": value])
         case "fill": did = try await fill(session, spec: spec, args)
         case "press": did = try await press(session, spec: spec, key: args["key"] as? String ?? "")
         case "chooseOption": did = try await chooseOption(session, spec: spec, args)
@@ -135,7 +144,7 @@ extension DevMCPServer {
 
     func fill(_ session: PageSession, spec: [String: String], _ args: [String: Any],
               sequenceID: String? = nil, check: (() throws -> Void)? = nil) async throws -> String {
-        guard spec["ref"] != nil || spec["selector"] != nil else { throw ActionError("Pass ref or selector.") }
+        guard spec["ref"] != nil || spec["selector"] != nil || spec["label"] != nil else { throw ActionError("Pass ref or selector.") }
         guard let value = args["value"] as? String else { throw ActionError("Pass value.") }
         let append = args["append"] as? Bool == true
         let sequenceArgument: Any = sequenceID.map { $0 as Any } ?? NSNull()

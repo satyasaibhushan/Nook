@@ -144,7 +144,11 @@ enum AgentExtractionScript {
         if (!visible(el)) continue;
         if (fields.length >= 100) { truncated = true; break; }
         const redacted = sensitive(el);
-        fields.push({ref: picker.ref(el), label: redacted ? null : label(el),
+        const errors = invalid && !redacted ? ['valueMissing', 'typeMismatch', 'patternMismatch', 'tooLong',
+          'tooShort', 'rangeUnderflow', 'rangeOverflow', 'stepMismatch', 'badInput', 'customError']
+          .filter(flag => el.validity?.[flag]) : [];
+        if (invalid && !redacted && el.getAttribute('aria-invalid') === 'true') errors.push('ariaInvalid');
+        fields.push({errors, ref: picker.ref(el), label: redacted ? null : label(el),
           type: el.type || picker.roleOf(el) || el.localName, required, missing, invalid,
           disabled: inactive, redacted,
           options: el.localName === 'select' && !redacted ? Array.from(el.options).slice(0, 50)

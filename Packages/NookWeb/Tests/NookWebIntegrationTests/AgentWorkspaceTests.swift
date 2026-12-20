@@ -1165,6 +1165,22 @@ struct AgentWorkspaceTests {
         }
     }
 
+    @Test func labelTargetingRequiresOneMatchingFieldInScope() async throws {
+        let fixture = Workspace()
+        defer { fixture.cleanUp() }
+        let (page, view, window) = try await clickPage(in: fixture)
+        defer { window.contentView = nil }
+        _ = try await view.evaluateJavaScript("""
+            document.body.innerHTML = '<form><label>Email<input></label></form>' +
+              '<form id="second"><input id="match" placeholder="Email"></form>';
+            """)
+        await #expect(throws: AgentInputError.self) {
+            _ = try await page.agentScript("__nookAgent.find({label:'Email'})")
+        }
+        let id = try await page.agentScript("return __nookAgent.find({label:'Email',within:'#second'}).id")
+        #expect(id as? String == "match")
+    }
+
     @Test func inputVerifiesFormattedTextAndRejectsSilentReversion() async throws {
         let fixture = Workspace()
         defer { fixture.cleanUp() }
