@@ -44,9 +44,8 @@ extension PageSession {
         guard (gesture == .drag) == (destinationRef != nil), destinationRef != ref else {
             throw AgentInputError.page("Drag requires distinct source and destination refs.")
         }
-        try beginAgentInput()
-        var succeeded = false
-        defer { endAgentInput(succeeded: succeeded) }
+        // The receipted action owns the input lock from preflight through verification.
+        try requireAgentControl()
         let navigation = loadingNavigationID
         let responder = window.firstResponder
         defer { if window.firstResponder !== responder { window.makeFirstResponder(responder) } }
@@ -157,7 +156,6 @@ extension PageSession {
             pressed = false
             try await confirm("mouseup")
         }
-        succeeded = true
     }
 
     private func agentVisualScript(_ body: String, arguments: [String: Any]) async throws -> Any? {

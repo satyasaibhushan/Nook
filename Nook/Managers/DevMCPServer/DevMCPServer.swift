@@ -354,8 +354,10 @@ final class DevMCPServer {
         ),
         AIToolDefinition(
             name: "screenshot",
-            description: "JPEG of the selected tab's visible page, at most maxWidth pixels wide (default 1200).",
-            parameters: ["type": "object", "properties": ["maxWidth": ["type": "integer"]]]
+            description: "JPEG of the visible page, maxWidth defaults to 1200. Set labels for numbered controls and a ref map, or cropRef for a visible element. These options require a main document without frames or sensitive fields.",
+            parameters: ["type": "object", "properties": [
+                "maxWidth": ["type": "integer"], "labels": ["type": "boolean"], "cropRef": ["type": "string"]
+            ]]
         ),
         AIToolDefinition(
             name: "console",
@@ -512,12 +514,12 @@ final class DevMCPServer {
     /// `executeJavaScript` is not advertised: over this server it is only an old name for
     /// `evaluate` (see callTool), and the chat's description of it is wrong for that behaviour.
     /// The alias stays so an agent registered against the old name keeps working.
-    private static let toolList: [[String: Any]] = (BrowserTools.allTools.filter { $0.name != "executeJavaScript" } + devTools + actionTools + checkTools + extractionTools + [readPagesTool, frameTool, guideTool, tabContextTool, sequenceTool, riskTool]).map {
+    private static let toolList: [[String: Any]] = (BrowserTools.allTools.filter { $0.name != "executeJavaScript" } + devTools + actionTools + checkTools + extractionTools + gestureTools + [readPagesTool, frameTool, guideTool, tabContextTool, sequenceTool, riskTool]).map {
         ["name": $0.name, "description": $0.name == "clickElement" ? clickDescription : $0.description,
          "inputSchema": agentSchema($0)]
     }
     /// Tools that act on an element and report what followed; see DevMCPActions.
-    private static let actionNames: Set<String> = ["clickElement", "fill", "fillField", "press", "uploadFile", "chooseOption", "fillSecret"]
+    private static let actionNames: Set<String> = ["clickElement", "fill", "fillField", "press", "uploadFile", "chooseOption", "hover", "doubleClick", "drag", "fillSecret"]
 
     /// Tools that act on no single tab of the connection, so they take no `tab`.
     private static let connectionTools: Set<String> = ["handoff_status", "offer_transfer", "accept_transfer"]
@@ -582,7 +584,7 @@ final class DevMCPServer {
         "evaluate", "executeJavaScript", "selection", "pick", "snapshot", "console", "network", "blocker_log",
         "pages", "getTabList", "readPageContent", "getInteractiveElements", "extractStructuredData",
         "searchInPage", "summarizePage", "getSelectedText", "clickElement", "fill", "fillField", "press", "uploadFile", "expect",
-        "lookup", "tab_context", "handoff_status", "inspect_frames", "read_pages", "chooseOption", "inspect_form", "query_rows",
+        "lookup", "tab_context", "handoff_status", "inspect_frames", "read_pages", "chooseOption", "inspect_form", "query_rows", "hover", "doubleClick", "drag", "screenshot",
     ]
 
     private static func markPageContent(_ result: [String: Any]) -> [String: Any] {
@@ -1190,6 +1192,9 @@ final class DevMCPServer {
                 }
                 return result
             case "screenshot":
+                if args["cropRef"] != nil || (args["labels"] != nil && args["labels"] as? Bool != false) {
+                    return try await visualScreenshot(args, session: session, caller: caller)
+                }
                 guard let wv = webView else { return text("No active tab", error: true) }
                 let maxWidth = (args["maxWidth"] as? NSNumber)?.doubleValue ?? 1200
                 let config = WKSnapshotConfiguration()

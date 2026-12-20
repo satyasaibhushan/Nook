@@ -71,13 +71,19 @@ extension DevMCPServer {
         return ["content": content]
     }
 
-    func visualGesture(_ gesture: PageSession.AgentGesture, args: [String: Any], session: PageSession?) async throws -> [String: Any] {
-        guard let session, let ref = args["ref"] as? String, !ref.isEmpty else {
-            return text("Select an Agent tab and pass a current picker ref.", error: true)
-        }
-        try await session.agentGesture(gesture, ref: ref, destinationRef: args["destinationRef"] as? String)
-        return text("WebKit confirmed \(gesture.rawValue) on the selected tab.")
-    }
+    static let gestureTools: [AIToolDefinition] = [
+        AIToolDefinition(name: "hover",
+            description: "Send trusted pointer movement to a current main-document ref. CSS :hover may remain inactive in a background window.",
+            parameters: ["type": "object", "required": ["ref"], "properties": ["ref": ["type": "string"]]]),
+        AIToolDefinition(name: "doubleClick",
+            description: "Double-click a current main-document ref with trusted mouse input. Stops if the target changes after the first click.",
+            parameters: ["type": "object", "required": ["ref"], "properties": ["ref": ["type": "string"]]]),
+        AIToolDefinition(name: "drag",
+            description: "Drag between two distinct visible main-document refs using mouse events. For pointer-driven controls only. Use handoff for native drag-and-drop.",
+            parameters: ["type": "object", "required": ["ref", "destinationRef"], "properties": [
+                "ref": ["type": "string"], "destinationRef": ["type": "string"]
+            ]])
+    ]
 
     private static func drawVisualLabels(_ geometry: PageSession.AgentVisualGeometry,
                                          on bitmap: NSBitmapImageRep) -> [[String: String]] {

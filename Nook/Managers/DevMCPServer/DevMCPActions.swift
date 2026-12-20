@@ -100,6 +100,9 @@ extension DevMCPServer {
         session.agentAcceptsDialogs = args["dialogs"] as? String == "accept"
         defer { session.agentAcceptsDialogs = false }
         let spec = Self.targetSpec(args)
+        if args["within"] != nil, spec["within"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
+            throw ActionError("Pass a nonempty scope ref or selector.")
+        }
         let did: String
         switch name {
         case "fillField":
@@ -115,7 +118,13 @@ extension DevMCPServer {
         case "press": did = try await press(session, spec: spec, key: args["key"] as? String ?? "")
         case "chooseOption": did = try await chooseOption(session, spec: spec, args)
         case "uploadFile": did = try await upload(session, spec: spec, args)
-        default: did = try await click(session, spec: spec, force: args["force"] as? Bool == true)
+        case "clickElement": did = try await click(session, spec: spec, force: args["force"] as? Bool == true)
+        default:
+            guard let gesture = PageSession.AgentGesture(rawValue: name), let ref = spec["ref"] else {
+                throw ActionError("Pass a current element ref for this gesture.")
+            }
+            try await session.agentGesture(gesture, ref: ref, destinationRef: args["destinationRef"] as? String)
+            did = "WebKit confirmed \(gesture.rawValue) on the selected tab."
         }
         let report = await actionReport(session, since: start, tabs: tabs, caller: caller)
         return text(([did] + report).joined(separator: "\n"))
