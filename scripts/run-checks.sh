@@ -177,6 +177,7 @@ for script in scripts/tests/AgentGuidanceCheck.mjs scripts/tests/AgentSequenceSc
   extra "$script" 120 node node "$script"
 done
 extra "scripts/tests/history-regression.sh" 300 xcrun /bin/bash scripts/tests/history-regression.sh
+extra "scripts/tests/install-local-metal-check.sh" 60 bash /bin/bash scripts/tests/install-local-metal-check.sh
 local_only "scripts/tests/check-browser-windows.py" \
   "needs a Debug build in build-prototype and launches app copies through LaunchServices" \
   python3 python3 scripts/tests/check-browser-windows.py build-prototype

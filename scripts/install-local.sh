@@ -7,6 +7,39 @@
 #   scripts/install-local.sh --build    build and sign only; leaves the installed app alone
 set -euo pipefail
 
+check_metal_toolchain() {
+  if xcrun metal -v >/dev/null 2>&1 &&
+    xcrun --find metallib >/dev/null 2>&1 &&
+    xcrun --find metal-nm >/dev/null 2>&1; then
+    return 0
+  fi
+
+  {
+    echo "The Metal Toolchain is unavailable for the active Xcode:"
+    xcodebuild -version || true
+    xcodebuild -showComponent MetalToolchain || true
+    echo "Install it with: xcodebuild -downloadComponent MetalToolchain"
+  } >&2
+  exit 1
+}
+
+verify_onboarding_metallib() {
+  local metallib="$1/Contents/Resources/default.metallib"
+  if [ ! -f "$metallib" ]; then
+    echo "Missing onboarding shader library: $metallib" >&2
+    exit 1
+  fi
+
+  if ! xcrun metal-nm "$metallib" | awk '$NF == "transitionReveal" { found = 1 } END { exit !found }'; then
+    echo "Could not verify the transitionReveal shader in $metallib" >&2
+    exit 1
+  fi
+}
+
+if [ "${NOOK_INSTALL_LOCAL_SOURCE_ONLY:-}" = 1 ]; then
+  return 0 2>/dev/null || exit 0
+fi
+
 cd "$(dirname "$0")/.."
 REPO=$PWD
 APP=/Applications/Nook.app
@@ -14,6 +47,8 @@ BUILT=$REPO/build/Build/Products/Release/Nook.app
 STAGED=$REPO/build/staged/Nook.app
 BACKUPS=$HOME/Applications/Backups
 STATE="$HOME/Library/Application Support/com.gstudios.nook"
+
+check_metal_toolchain
 
 # The team id differs from upstream's, so the project's automatic signing cannot be used:
 # build unsigned, then sign by hand with the entitlements the release ships with.
@@ -28,6 +63,7 @@ xcodebuild -scheme Nook -configuration Release -arch arm64 -derivedDataPath buil
 rm -rf "$REPO/build/staged"
 mkdir -p "$REPO/build/staged"
 ditto "$BUILT" "$STAGED"
+verify_onboarding_metallib "$STAGED"
 
 # Nested code first, deepest first, then the app itself with its entitlements.
 find "$STAGED/Contents" -depth \
