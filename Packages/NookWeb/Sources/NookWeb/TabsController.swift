@@ -188,7 +188,8 @@ public final class TabsController {
         #if os(macOS)
         WebNotifications.shared.use(
             allowedOrigins: { [settings] in settings.sitePermissions.notificationOrigins },
-            isAllowed: { [settings] in settings.notifications(for: $0) == .allow })
+            isAllowed: { [settings] in settings.notifications(for: $0) == .allow },
+            isMuted: { [weak self] in self?.isSiteMuted($0) == true })
         #endif
     }
 

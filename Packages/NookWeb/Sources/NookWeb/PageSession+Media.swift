@@ -399,3 +399,11 @@ extension PageSession {
         controller?.sessionDelegate?.requestPictureInPicture(for: self, webView: activeWebView)
     }
 }
+
+extension TabsController {
+    /// Whether the person muted every tab showing `host`. Agent tabs start muted and do not count.
+    func isSiteMuted(_ host: String) -> Bool {
+        let tabs = sessions.filter { $0.url.host() == host && !isInAgentSpace($0.itemID) }
+        return !tabs.isEmpty && tabs.allSatisfy(\.isAudioMuted)
+    }
+}

@@ -336,9 +336,7 @@ struct NookCommands: Commands {
                 browserManager.tabs.activeWindowSession?.toggleMute()
             }
             .modifier(dynamicShortcut(.muteUnmuteAudio))
-            .disabled(
-                browserManager.tabs.activeWindowSession == nil
-                    || browserManager.tabs.activeWindowSession?.hasAudioContent != true)
+            .disabled(browserManager.tabs.activeWindowSession == nil)
         }
 
         Group {

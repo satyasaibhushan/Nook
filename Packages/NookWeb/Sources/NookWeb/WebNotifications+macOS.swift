@@ -89,6 +89,7 @@ public final class WebNotifications {
     /// The origins the person allowed, as WebKit writes one: "https://example.com".
     private var allowedOrigins: () -> [String] = { [] }
     private var isAllowed: (_ host: String) -> Bool = { _ in false }
+    private var isMuted: (_ host: String) -> Bool = { _ in false }
     /// WebKit numbers notifications from one again at each launch, so one left in Notification
     /// Center by an earlier launch must not pass for one of this launch's.
     private let launchPrefix = WebNotifications.identifierPrefix + UUID().uuidString + "\n"
@@ -113,9 +114,12 @@ public final class WebNotifications {
 
     /// Where the stored answers are read from. A process started before this call got none, so
     /// the answers are sent to the ones already running.
-    public func use(allowedOrigins: @escaping () -> [String], isAllowed: @escaping (_ host: String) -> Bool) {
+    /// `isMuted` says whether the person muted the site's tabs, which silences its notifications.
+    public func use(allowedOrigins: @escaping () -> [String], isAllowed: @escaping (_ host: String) -> Bool,
+                    isMuted: @escaping (_ host: String) -> Bool) {
         self.allowedOrigins = allowedOrigins
         self.isAllowed = isAllowed
+        self.isMuted = isMuted
         allowedOrigins().forEach { update($0, allowed: true) }
     }
 
@@ -157,7 +161,7 @@ public final class WebNotifications {
         content.title = calls.text(calls.title(notification))
         content.subtitle = host
         content.body = calls.text(calls.body(notification))
-        content.sound = .default
+        content.sound = isMuted(host) ? nil : .default
         let request = UNNotificationRequest(identifier: launchPrefix + String(id), content: content, trigger: nil)
         let center = UNUserNotificationCenter.current()
         center.requestAuthorization(options: [.alert, .sound]) { granted, _ in

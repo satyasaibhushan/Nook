@@ -328,15 +328,12 @@ public struct TabContextMenu: View {
     @ViewBuilder
     private func stateSection(_ item: Item) -> some View {
         let session = tabs.session(for: itemID)
-        if let session, session.hasAudioContent || session.isAudioMuted {
-            Button {
-                session.toggleMute()
-            } label: {
-                Label(
-                    session.isAudioMuted ? "Unmute" : "Mute",
-                    systemImage: session.isAudioMuted ? "speaker.wave.2" : "speaker.slash"
-                )
-            }
+        let isMuted = session?.isAudioMuted == true
+        Button {
+            // A tab not opened yet starts muted when it loads.
+            tabs.ensureSession(for: itemID)?.toggleMute()
+        } label: {
+            Label(isMuted ? "Unmute" : "Mute", systemImage: isMuted ? "speaker.wave.2" : "speaker.slash")
         }
 
         Button {
