@@ -317,6 +317,10 @@ public final class PageSession: NSObject, Identifiable {
     var primaryWebView: WKWebView? {
         didSet { loadingProgress.attach(to: self) }
     }
+    #if os(macOS)
+    /// Read it through `pageHost(for:)`.
+    @ObservationIgnored var pageHost: PageHostView?
+    #endif
     /// The window that owns the primary web view; nil until a window displays the page.
     @ObservationIgnored var primaryWindowId: UUID?
 
@@ -670,6 +674,9 @@ public final class PageSession: NSObject, Identifiable {
         webView.uiDelegate = nil
         webView.removeFromSuperview()
         self.controller?.webViews?.removeFromContainers(webView)
+        #if os(macOS)
+        if pageHost?.page === webView { pageHost = nil }
+        #endif
     }
 
     // MARK: - Navigation

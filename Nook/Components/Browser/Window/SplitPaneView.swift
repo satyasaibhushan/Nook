@@ -114,6 +114,7 @@ final class SplitPaneView: NSView {
         view.frame = content.bounds
         view.autoresizingMask = [.width, .height]
         view.isHidden = false
+        (view as? PageHostView)?.holdPage()
     }
 
     override func setFrameSize(_ newSize: NSSize) {

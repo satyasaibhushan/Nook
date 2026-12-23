@@ -141,7 +141,7 @@ class WebViewCoordinator {
                 compositorContainerViews.removeValue(forKey: windowId)
                 continue
             }
-            for subview in container.subviews where subview === webView {
+            for subview in container.subviews where (subview as? PageHostView)?.page === webView {
                 subview.removeFromSuperview()
             }
         }

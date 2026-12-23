@@ -750,14 +750,14 @@ struct TabCompositorWrapper: NSViewRepresentable {
                     guard let window = nsView.window else { return }
                     for subview in nsView.subviews.reversed() {
                         if subview is SplitDropCaptureView { continue }
-                        if let webView = subview as? WKWebView, !webView.isHidden {
-                            window.makeFirstResponder(webView)
+                        if let host = subview as? PageHostView, !host.isHidden {
+                            window.makeFirstResponder(host.page)
                             return
                         }
                         // Split view: the selected pane's page
                         if let pane = subview as? SplitPaneView, pane.itemID == currentId,
-                           let webView = pane.content.subviews.first(where: { $0 is WKWebView }) {
-                            window.makeFirstResponder(webView)
+                           let host = pane.content.subviews.compactMap({ $0 as? PageHostView }).first {
+                            window.makeFirstResponder(host.page)
                             return
                         }
                     }
@@ -921,6 +921,7 @@ struct TabCompositorWrapper: NSViewRepresentable {
         desired.frame = containerView.bounds
         desired.autoresizingMask = [.width, .height]
         desired.isHidden = false
+        (desired as? PageHostView)?.holdPage()
     }
 
     /// Removes all non-overlay content subviews
@@ -1013,12 +1014,12 @@ struct TabCompositorWrapper: NSViewRepresentable {
         }
     }
 
-    /// The session's live view when this window holds it, else the "Open in another window"
+    /// The host of the session's live view when this window holds it, else the "Open in another window"
     /// placeholder (reused from `existing` when it already stands in for this item).
     private func pageView(for session: PageSession, reusing existing: [NSView]) -> NSView {
         let tabs = browserManager.tabs
         guard tabs.isPageShownElsewhere(session.itemID, from: windowState) else {
-            return webView(for: session, windowId: windowState.id)
+            return session.pageHost(for: webView(for: session, windowId: windowState.id))
         }
         if let host = existing.compactMap({ $0 as? PageElsewhereHostView }).first(where: { $0.itemID == session.itemID }) {
             return host
@@ -1116,7 +1117,7 @@ final class TabCompositorContainerView: NSView {
         let id: UUID
         let width: CGFloat
         let pinnedToRight: Bool
-        weak var page: WKWebView?
+        weak var page: PageHostView?
     }
 
     private var sidebarHold: SidebarHold?
@@ -1127,7 +1128,7 @@ final class TabCompositorContainerView: NSView {
     /// Expand before hide, or keep the hidden width through show. Only the container
     /// moves and clips during the animation; WebKit gets no intermediate widths.
     func beginSidebarTransition(extraWidth: CGFloat, pinnedToRight: Bool) -> UUID? {
-        guard !showsSplit, let page = subviews.compactMap({ $0 as? WKWebView }).first else { return nil }
+        guard !showsSplit, let page = subviews.compactMap({ $0 as? PageHostView }).first else { return nil }
         let id = UUID()
         let width = sidebarHold?.width ?? (bounds.width + extraWidth)
         sidebarHold = SidebarHold(id: id, width: width, pinnedToRight: pinnedToRight, page: page)

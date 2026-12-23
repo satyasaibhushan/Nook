@@ -74,7 +74,7 @@ extension BrowserManager {
     /// when available. The offscreen host cannot take input and no window is ordered or activated.
     func recoverAgentRendering(_ session: PageSession) -> Bool {
         guard let view = session.webView, let caller = tabs.agentCaller(owning: session.itemID),
-              view.superview is AgentPageHostView || view.superview == nil else { return false }
+              view.superview is AgentPageHostView || view.window == nil else { return false }
         let windows = agentHostWindows()
         let window = windows.first(where: { $0 !== view.window }) ?? windows.first
         guard let content = window?.contentView else { return false }
