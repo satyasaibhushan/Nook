@@ -467,7 +467,9 @@ final class DevMCPServer {
         AIToolDefinition(
             name: "offer_transfer",
             description: "Opt in to transferring your live single-tab workspace, including its entire website data store. The intended local agent must pass the one-time code to accept_transfer within two minutes. Keep the code private. After acceptance you lose access to the workspace.",
-            parameters: ["type": "object", "properties": [:]]
+            parameters: ["type": "object", "properties": [
+                "workspace": ["type": "string", "description": "The workspace to transfer, when this connection has several."]
+            ]]
         ),
         AIToolDefinition(
             name: "accept_transfer",
@@ -932,7 +934,7 @@ final class DevMCPServer {
         let workspace = (args["workspace"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         let sessionID: String
         do {
-            sessionID = Self.humanTools.contains(name) || name == "accept_transfer" ? connection
+            sessionID = Self.humanTools.contains(name) || ["accept_transfer", "handoff_status"].contains(name) ? connection
                 : try browserManager?.tabs.agentCallerID(connection: connection, workspace: workspace) ?? connection
         } catch {
             return text(error.localizedDescription, error: true)
@@ -946,15 +948,18 @@ final class DevMCPServer {
             do {
                 switch name {
                 case "handoff_status":
-                    guard let caller = bm.tabs.agentCallers[sessionID], !caller.isDetached else { return text("[]") }
-                    return text(json(bm.tabs.agentInterventions(of: caller).map { entry in
-                        [
-                            "id": entry.id.uuidString,
-                            "tabID": entry.tabID.uuidString,
-                            "tab": bm.tabs.agentTabName(entry.tabID, of: caller).map { $0 as Any } ?? NSNull(),
-                            "reason": entry.reason,
-                            "status": entry.completed ? "completed" : "pending"
-                        ] as [String: Any]
+                    let callers = bm.tabs.agentCallers(ofConnection: connection).filter { !$0.isDetached }
+                    return text(json(callers.flatMap { caller in
+                        bm.tabs.agentInterventions(of: caller).map { entry in
+                            [
+                                "id": entry.id.uuidString,
+                                "tabID": entry.tabID.uuidString,
+                                "tab": bm.tabs.agentTabName(entry.tabID, of: caller).map { $0 as Any } ?? NSNull(),
+                                "workspace": caller.workspaceName,
+                                "reason": entry.reason,
+                                "status": entry.completed ? "completed" : "pending"
+                            ] as [String: Any]
+                        }
                     }))
                 case "offer_transfer":
                     guard clientNames[connection] != nil else { return text("Initialize the connection first.", error: true) }
