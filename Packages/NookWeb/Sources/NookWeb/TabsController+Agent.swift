@@ -19,7 +19,8 @@ import NookTabsCore
 @MainActor
 @Observable
 public final class AgentCaller {
-    /// The MCP session id. A detached caller takes the id of the session that reattaches it.
+    /// The MCP session id, with the workspace after it for a connection's further workspaces
+    /// (`TabsController.agentCallerID`). A detached caller takes the id of the one reattaching it.
     public internal(set) var id: String
     /// The workspace name the agent passed, or the client name, with the logins it borrowed,
     /// shown as its folder's title.
@@ -106,6 +107,7 @@ public enum AgentCallerError: LocalizedError {
     case workspaceClosed
     case tabNameInUse(String)
     case workspaceInUse(String)
+    case workspaceNeeded([String])
     case tooManyTabs(limit: Int, scope: String)
     case noLogins
 
@@ -113,6 +115,8 @@ public enum AgentCallerError: LocalizedError {
         switch self {
         case .workspaceInUse(let name):
             return "Workspace \(name) belongs to another live connection. Pick another workspace name."
+        case .workspaceNeeded(let names):
+            return "This connection has several workspaces open. Pass workspace with one of: \(names.joined(separator: ", "))."
         case .tooManyTabs(let limit, let scope):
             return "\(scope) already has \(limit) tabs open, the limit. Close finished ones with closeTabs, or reuse one with navigateToURL and its tab name."
         case .noLogins:
@@ -186,6 +190,41 @@ extension TabsController {
                                  folderID: folderID, profile: agentProfile(label: label))
         agentCallers[id] = caller
         return caller
+    }
+
+    // A connection's first workspace has the connection's own id. Subagents share their parent's
+    // connection, so each further workspace is a caller of its own, with its own store and tabs.
+    private static let agentWorkspaceSeparator: Character = "\n"
+
+    /// The connection a caller id belongs to.
+    public static func agentConnection(of id: String) -> String {
+        String(id.prefix { $0 != agentWorkspaceSeparator })
+    }
+
+    public func agentCallers(ofConnection connection: String) -> [AgentCaller] {
+        agentCallers.values.filter { Self.agentConnection(of: $0.id) == connection }.sorted { $0.label < $1.label }
+    }
+
+    /// The caller id a call on `connection` naming `workspace` uses, whether or not it exists yet.
+    /// Throws when it names none and the connection has several open: the call could reach a page
+    /// that belongs to another of its workers.
+    public func agentCallerID(connection: String, workspace: String?) throws -> String {
+        let open = agentCallers(ofConnection: connection).filter { isAgentCallerInUse($0) }
+        guard let workspace else {
+            if open.count > 1 { throw AgentCallerError.workspaceNeeded(open.map(\.workspaceName)) }
+            return open.first?.id ?? connection
+        }
+        if let named = open.first(where: { $0.workspaceName.caseInsensitiveCompare(workspace) == .orderedSame }) {
+            return named.id
+        }
+        // An unused first workspace makes room for the new one.
+        guard open.contains(where: { $0.id == connection }) else { return connection }
+        return connection + String(Self.agentWorkspaceSeparator) + workspace.lowercased()
+    }
+
+    /// Has tabs, or a call running that may be opening one.
+    private func isAgentCallerInUse(_ caller: AgentCaller) -> Bool {
+        tree.item(caller.folderID) != nil && (caller.callsInFlight > 0 || !agentTabs(of: caller).isEmpty)
     }
 
     /// Closes caller `id`'s folder and tabs and drops its data store.

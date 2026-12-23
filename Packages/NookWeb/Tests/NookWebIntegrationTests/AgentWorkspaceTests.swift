@@ -276,6 +276,36 @@ struct AgentWorkspaceTests {
         #expect(page.loadingNavigationID == navigation)
     }
 
+    @Test func oneConnectionKeepsSeveralWorkspacesApart() async throws {
+        let fixture = Workspace()
+        defer { fixture.cleanUp() }
+        let tabs = fixture.tabs
+        #expect(try tabs.agentCallerID(connection: "shared", workspace: "one") == "shared")
+        let one = try tabs.startAgentCaller(id: "shared", name: "Agent", logins: nil, workspace: "one")
+
+        // Unused, its place goes to the next workspace; while a call may be opening its tab, not.
+        #expect(try tabs.agentCallerID(connection: "shared", workspace: "two") == "shared")
+        one.callsInFlight = 1
+        let second = try tabs.agentCallerID(connection: "shared", workspace: "two")
+        #expect(second != "shared" && TabsController.agentConnection(of: second) == "shared")
+        let firstTab = try #require(await tabs.openAgentTab(blank, for: one))
+        one.callsInFlight = 0
+
+        let two = try tabs.startAgentCaller(id: second, name: "Agent", logins: nil, workspace: "two")
+        let secondTab = try #require(await tabs.openAgentTab(blank, for: two))
+        #expect(try tabs.agentCallerID(connection: "shared", workspace: "ONE") == "shared")
+        #expect(try tabs.agentCallerID(connection: "shared", workspace: "Two") == second)
+        #expect(tabs.agentTabs(of: one) == [firstTab] && tabs.agentTabs(of: two) == [secondTab])
+        #expect(one.profile !== two.profile)
+        #expect(throws: AgentCallerError.self) { try tabs.agentCallerID(connection: "shared", workspace: nil) }
+        #expect(try tabs.agentCallerID(connection: "other", workspace: nil) == "other")
+
+        // With one left, a call need not name it, and the connection ends with all it holds.
+        tabs.endAgentCaller("shared")
+        #expect(try tabs.agentCallerID(connection: "shared", workspace: nil) == second)
+        #expect(tabs.agentCallers(ofConnection: "shared").map(\.id) == [second])
+    }
+
     @Test func newNavigationDuringProbeDiscardsTheSample() async throws {
         let fixture = Workspace()
         defer { fixture.cleanUp() }
